@@ -186,6 +186,9 @@ check('CallScreen — waiting placeholder', callScreen.includes('R.string.call_v
 check('CallScreen — draggable self-view', callScreen.includes('private fun SelfView(') && callScreen.includes('detectDragGestures'));
 check('CallScreen — camera and flip controls', callScreen.includes('onToggleVideo') && callScreen.includes('viewModel::switchCamera') && callScreen.includes('StringTelephoneIcons.VideocamOff'));
 check('CallScreen — surfaces attached and cleared', callScreen.includes('viewModel.attachVideoSurfaces') && callScreen.includes('attachVideoSurfaces(null, null)'));
+check('CallScreen — native windows are ready Surfaces', callScreen.includes('onSurfaceCreated(holder.surface)') && !callScreen.includes('mutableStateOf<SurfaceView?>'));
+check('CallScreen — destroyed surfaces detach', callScreen.includes('override fun surfaceDestroyed') && callScreen.includes('onSurfaceDestroyed()'));
+check('CallScreen — self-view clears the top system bar', callScreen.includes('WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End)'));
 check('CallScreen — screen stays awake for video', callScreen.includes('keepScreenOn = showVideo'));
 check('AppViewModel — video actions', vm.includes('fun setVideoEnabled(enabled: Boolean)') && vm.includes('fun switchCamera()') && vm.includes('fun onCallScreenHidden()') && vm.includes('fun attachVideoSurfaces('));
 check('MainActivity — background drops video', /override fun onStop\(\)\s*\{[^}]*onCallScreenHidden\(\)/.test(activity));

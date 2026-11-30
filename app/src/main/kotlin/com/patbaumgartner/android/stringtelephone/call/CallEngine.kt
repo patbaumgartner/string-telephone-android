@@ -141,7 +141,7 @@ interface CallEngine {
     /** Switches front/back camera while video is running. */
     fun switchCamera()
 
-    /** Native remote and self-view surfaces (SurfaceView/TextureView); null detaches. */
+    /** Ready native remote and self-view Surface objects; null detaches. */
     fun attachVideoSurfaces(remote: Any?, preview: Any?)
 }
 
