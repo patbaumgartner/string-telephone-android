@@ -1,5 +1,7 @@
 package com.patbaumgartner.android.stringtelephone.ui
 
+import android.view.Surface
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,9 +13,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -71,15 +75,13 @@ internal fun CallScreen(
     // Any of the three flags means the user is on a video call layout: the
     // stream is offered, running, or the camera is on in an added-video call.
     val showVideo = call.videoOffered || call.videoActive || call.videoEnabled
-    val remoteSurface = remember { mutableStateOf<SurfaceView?>(null) }
-    val previewSurface = remember { mutableStateOf<SurfaceView?>(null) }
+    val remoteSurface = remember { mutableStateOf<Surface?>(null) }
+    val previewSurface = remember { mutableStateOf<Surface?>(null) }
 
-    // Hand the native surfaces to the engine only while they exist; clearing
-    // them on dispose prevents a released surface from being drawn to.
-    LaunchedEffect(showVideo, remoteSurface.value, previewSurface.value) {
-        if (showVideo) {
-            viewModel.attachVideoSurfaces(remoteSurface.value, previewSurface.value)
-        } else {
+    LaunchedEffect(showVideo) {
+        if (!showVideo) {
+            remoteSurface.value = null
+            previewSurface.value = null
             viewModel.attachVideoSurfaces(null, null)
         }
     }
@@ -96,7 +98,19 @@ internal fun CallScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (showVideo) RemoteVideo(call, remoteSurface)
+        if (showVideo) {
+            RemoteVideo(
+                call = call,
+                onSurfaceCreated = { surface ->
+                    remoteSurface.value = surface
+                    viewModel.attachVideoSurfaces(surface, previewSurface.value)
+                },
+                onSurfaceDestroyed = {
+                    remoteSurface.value = null
+                    viewModel.attachVideoSurfaces(null, previewSurface.value)
+                },
+            )
+        }
         Column(
             modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -248,7 +262,20 @@ internal fun CallScreen(
             )
         }
         if (showVideo && call.videoEnabled) {
-            SelfView(previewSurface, Modifier.align(Alignment.TopEnd).padding(16.dp))
+            SelfView(
+                onSurfaceCreated = { surface ->
+                    previewSurface.value = surface
+                    viewModel.attachVideoSurfaces(remoteSurface.value, surface)
+                },
+                onSurfaceDestroyed = {
+                    previewSurface.value = null
+                    viewModel.attachVideoSurfaces(remoteSurface.value, null)
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                    .padding(16.dp),
+            )
         }
     }
 }
@@ -259,11 +286,16 @@ internal fun CallScreen(
  * is what the screenshot oracle compares.
  */
 @Composable
-private fun RemoteVideo(call: CallSessionInfo, remoteSurface: MutableState<SurfaceView?>) {
+private fun RemoteVideo(
+    call: CallSessionInfo,
+    onSurfaceCreated: (Surface) -> Unit,
+    onSurfaceDestroyed: () -> Unit,
+) {
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0E1621))) {
-        AndroidView(
-            factory = { context -> SurfaceView(context).also { remoteSurface.value = it } },
+        VideoSurface(
             modifier = Modifier.fillMaxSize(),
+            onSurfaceCreated = onSurfaceCreated,
+            onSurfaceDestroyed = onSurfaceDestroyed,
         )
         if (!call.videoActive) {
             Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -284,10 +316,38 @@ private fun RemoteVideo(call: CallSessionInfo, remoteSurface: MutableState<Surfa
     }
 }
 
+/** Liblinphone accepts a ready Surface, not the SurfaceView that owns it. */
+@Composable
+private fun VideoSurface(
+    modifier: Modifier = Modifier,
+    onSurfaceCreated: (Surface) -> Unit,
+    onSurfaceDestroyed: () -> Unit,
+) {
+    AndroidView(
+        factory = { context ->
+            SurfaceView(context).apply {
+                holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) {
+                        onSurfaceCreated(holder.surface)
+                    }
+
+                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        onSurfaceDestroyed()
+                    }
+                })
+            }
+        },
+        modifier = modifier,
+    )
+}
+
 /** Draggable self-view picture-in-picture; only drawn while the camera sends. */
 @Composable
 private fun SelfView(
-    previewSurface: MutableState<SurfaceView?>,
+    onSurfaceCreated: (Surface) -> Unit,
+    onSurfaceDestroyed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var drag by remember { mutableStateOf(Offset.Zero) }
@@ -310,9 +370,10 @@ private fun SelfView(
                 }
             },
     ) {
-        AndroidView(
-            factory = { context -> SurfaceView(context).also { previewSurface.value = it } },
+        VideoSurface(
             modifier = Modifier.fillMaxSize(),
+            onSurfaceCreated = onSurfaceCreated,
+            onSurfaceDestroyed = onSurfaceDestroyed,
         )
         Text(
             stringResource(R.string.call_video_self),
