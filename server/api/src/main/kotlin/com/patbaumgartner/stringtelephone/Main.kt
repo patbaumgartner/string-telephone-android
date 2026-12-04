@@ -5,7 +5,6 @@ import com.patbaumgartner.stringtelephone.media.MediaStoreProperties
 import com.patbaumgartner.stringtelephone.media.S3MediaStore
 import com.patbaumgartner.stringtelephone.media.InMemoryMediaStore
 import org.springframework.boot.autoconfigure.SpringBootApplication
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.builder.SpringApplicationBuilder
@@ -81,7 +80,7 @@ class StringTelephoneServer {
     fun conversationStates(jdbcClient: JdbcClient) = ConversationStates(jdbcClient)
 
     @Bean
-    fun groups(jdbcClient: JdbcClient) = Groups(jdbcClient)
+    fun groups(jdbcClient: JdbcClient, tx: TransactionTemplate) = Groups(jdbcClient, tx)
 
     /**
      * The E2EE key directory (ADR-0015, Phase 22). Stores and relays published
@@ -99,19 +98,16 @@ class StringTelephoneServer {
         pbx: PbxGateway,
         hub: WsHub,
         accounts: AccountService,
-    ) = GroupCallService(tx, groups, GroupCalls(jdbcClient), pbx, hub, accounts)
+        users: Users,
+    ) = GroupCallService(tx, groups, GroupCalls(jdbcClient), pbx, hub, accounts, users)
 
     @Bean
     fun media(jdbcClient: JdbcClient, store: MediaStore, groups: Groups) =
         MediaService(jdbcClient, store, groupMember = { groupId, username -> groups.isMember(groupId, username) })
 
     @Bean
-    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "st.media", name = ["enabled"], havingValue = "true")
-    fun mediaStoreS3(properties: MediaStoreProperties): MediaStore = S3MediaStore.create(properties)
-
-    @Bean
-    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(prefix = "st.media", name = ["enabled"], havingValue = "false", matchIfMissing = true)
-    fun mediaStoreInMemory(): MediaStore = InMemoryMediaStore()
+    fun mediaStore(properties: MediaStoreProperties): MediaStore =
+        if (properties.configured) S3MediaStore.create(properties) else InMemoryMediaStore()
 
     @Bean
     @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean(PbxGateway::class)

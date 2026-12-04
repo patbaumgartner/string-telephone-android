@@ -310,7 +310,7 @@ internal fun ChatScreen(
                 },
                 onSend = { viewModel.sendCurrent(peer) },
                 recordingStateFlow = viewModel.voiceRecordingState,
-                onStartRecording = { viewModel.startVoiceRecording() },
+                onStartRecording = { viewModel.startVoiceRecording(peer) },
                 onFinishRecording = { viewModel.finishVoiceRecording(peer) },
                 onCancelRecording = { viewModel.cancelVoiceRecording() },
             )
@@ -1123,10 +1123,12 @@ internal fun Composer(
     onFinishRecording: () -> Unit,
     onCancelRecording: () -> Unit,
 ) {
-    val hint = stringResource(R.string.chat_hint)
     // Collected here rather than in ChatScreen: the recorder emits a new sample
     // every 50 ms and only the composer draws them.
     val recordingState by recordingStateFlow.collectAsState()
+    val hint = stringResource(
+        if (recordingState is VoiceRecordingState.LimitReached) R.string.chat_voice_limit_reached else R.string.chat_hint,
+    )
     val recordingActive = recordingState is VoiceRecordingState.Recording
     // The lock is a composer-level fact: the mic button's gesture sets it and
     // the recording bar announces it (hands-free takes end on a button, not on

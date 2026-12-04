@@ -121,6 +121,10 @@ not manage emulator processes. Mocked helper tests require Node.js 24.
   FGS type, and a denied camera permission degrades to audio.
 - Messaging goes through the companion API with client idempotency keys and
   cursor sync; `ChatCache` is framework-free and unit-tested (ADR-0003).
+- Group calls authorize current membership again at the SIP `Confbridge`
+  entrance through the private PBX-only API. A destroy is recorded pending
+  before AMI and only successful destruction ends the call or fans out
+  `ended`; scheduled reconciliation retries failures (ADR-0014).
 - Read receipts (ADR-0010): the server stores a read state per message and
   announces it with the `message-read` event; the app's `SendState` is
   `PENDING / SENT / READ / FAILED`. Only the foreground chat screen and the

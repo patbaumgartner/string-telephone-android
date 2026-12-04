@@ -40,6 +40,17 @@ class StringTelephoneRepositoryE2eeTest {
         override val registrationId = 5
         private val sessions = mutableSetOf<String>()
         private val changed = mutableSetOf<String>()
+        private val processCounts = mutableMapOf<String, Int>()
+        var clearCount = 0
+            private set
+
+        fun processCount(peer: String): Int = processCounts[peer] ?: 0
+
+        override fun clear() {
+            clearCount += 1
+            sessions.clear()
+            changed.clear()
+        }
 
         fun setChanged(peer: String, changed: Boolean) {
             if (changed) this.changed += peer else this.changed.remove(peer)
@@ -53,6 +64,7 @@ class StringTelephoneRepositoryE2eeTest {
             // throw UntrustedIdentityException until the new key is accepted.
             if (peer in changed) return kotlin.Result.failure(IllegalStateException("untrusted identity for $peer"))
             sessions += peer
+            processCounts[peer] = (processCounts[peer] ?: 0) + 1
             return kotlin.Result.success(Unit)
         }
         override fun encrypt(peer: String, plaintext: String): kotlin.Result<String> =
@@ -71,6 +83,7 @@ class StringTelephoneRepositoryE2eeTest {
     private class FakeRealtimeStream : RealtimeStream {
         private val flow = kotlinx.coroutines.flow.MutableSharedFlow<RealtimeEvent>(replay = 16)
         override val events: kotlinx.coroutines.flow.SharedFlow<RealtimeEvent> = flow
+        override val connectionGenerations = kotlinx.coroutines.flow.MutableSharedFlow<Long>()
         override fun connect() {}
         override fun disconnect() {}
         suspend fun emit(event: RealtimeEvent) = flow.emit(event)
@@ -82,12 +95,13 @@ class StringTelephoneRepositoryE2eeTest {
         cache: ChatCache,
         engine: E2eeEngine,
         stream: RealtimeStream,
+        baseUrl: String = "https://phone.example.com",
         routes: (request: okhttp3.Request) -> okhttp3.Response?,
     ): StringTelephoneRepository {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             routes(chain.request()) ?: fail("unrouted request: ${chain.request().method} ${chain.request().url}")
         }.build()
-        val client = CompanionApiClient("https://phone.example.com", { "test-token" }, http)
+        val client = CompanionApiClient(baseUrl, { "test-token" }, http)
         return StringTelephoneRepository(
             apiProvider = { client },
             chatCache = cache,
@@ -240,6 +254,8 @@ class StringTelephoneRepositoryE2eeTest {
             when {
                 request.url.toString() == "https://phone.example.com/v1/keys/bob" -> ok(
                     """{"username":"bob","registrationId":7,"identityKey":"identity-bob-rotated","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                request.url.toString() == "https://phone.example.com/v1/keys/bob/one-time" -> ok(
+                    """{"id":4,"publicKey":"otk-4"}""")
                 else -> fail("unrouted: ${request.method} ${request.url}")
             }
         }
@@ -254,13 +270,12 @@ class StringTelephoneRepositoryE2eeTest {
         assertFalse(engine.isIdentityTrusted("bob", "identity-bob-rotated"))
 
         repo.acknowledgeIdentityChange("bob")
-        assertTrue(repo.identityWarnings.value.isEmpty())
-        // "I verified it" must accept the currently published identity key so
-        // libsignal lets new handshakes process again (ADR-0015 §3).
-        withTimeout(5_000) { while (!engine.isIdentityTrusted("bob", "identity-bob-rotated")) delay(10) }
-        // ...and a fresh handshake now processes instead of being refused.
-        val retried = engine.processPeerBundle("bob", PeerKeyBundleDto("bob", 7, "identity-bob-rotated", dummySigned, dummyKyber, 3), null)
-        assertTrue(retried.isSuccess)
+        // "I verified it" accepts the published key and completes a fresh
+        // handshake through the repository before the warning is cleared.
+        withTimeout(5_000) {
+            while (repo.identityWarnings.value.isNotEmpty() || !engine.isIdentityTrusted("bob", "identity-bob-rotated")) delay(10)
+        }
+        assertEquals(1, engine.processCount("bob"))
         assertTrue(engine.hasSession("bob"))
         repo.stopRealtime()
     }
@@ -300,6 +315,119 @@ class StringTelephoneRepositoryE2eeTest {
     }
 
     @Test
+    fun `established session observes rotation blocks and acknowledgement rebuilds through repository`() = runBlocking {
+        val cache = ChatCache()
+        val engine = FakeE2eeEngine()
+        val stream = FakeRealtimeStream()
+        var publishedIdentity = "identity-bob-original"
+        var consumedPrekeys = 0
+        val repo = repository(cache, engine, stream) { request ->
+            when {
+                request.url.toString() == "https://phone.example.com/v1/keys/bob" -> ok(
+                    """{"username":"bob","registrationId":7,"identityKey":"$publishedIdentity","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                request.url.toString() == "https://phone.example.com/v1/keys/bob/one-time" -> {
+                    consumedPrekeys += 1
+                    ok("""{"id":$consumedPrekeys,"publicKey":"otk-$consumedPrekeys"}""")
+                }
+                request.url.toString() == "https://phone.example.com/v1/keys/me" -> ok(
+                    """{"registrationId":7,"identityKey":"identity-alice","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                request.url.toString().contains("/v1/conversations/bob/messages") && request.method == "POST" ->
+                    ok("""{"id":"srv-$consumedPrekeys","sender":"alice","recipient":"bob","content":"","createdAt":1,"clientKey":"k1"}""", code = 201)
+                else -> fail("unrouted: ${request.method} ${request.url}")
+            }
+        }
+        repo.seedForPreviews(me, emptyList())
+
+        repo.send("bob", "before rotation") {}
+        withTimeout(5_000) { while (cache.history("bob").singleOrNull()?.state != SendState.SENT) delay(10) }
+        assertEquals(1, engine.processCount("bob"))
+        assertEquals(1, consumedPrekeys)
+
+        publishedIdentity = "identity-bob-rotated"
+        engine.setChanged("bob", true)
+        repo.send("bob", "must stay blocked") {}
+        withTimeout(5_000) { while (cache.history("bob").lastOrNull()?.state != SendState.FAILED) delay(10) }
+        assertTrue(repo.identityWarnings.value.contains("bob"))
+        assertEquals(1, consumedPrekeys, "an unacknowledged rotation must not consume a fresh prekey")
+
+        repo.acknowledgeIdentityChange("bob")
+        withTimeout(5_000) {
+            while (engine.processCount("bob") != 2 || repo.identityWarnings.value.isNotEmpty()) delay(10)
+        }
+        assertEquals(2, consumedPrekeys, "acknowledgement runs a fresh PQXDH handshake")
+
+        val blocked = cache.history("bob").last()
+        repo.resend("bob", blocked)
+        withTimeout(5_000) { while (cache.history("bob").lastOrNull()?.state != SendState.SENT) delay(10) }
+        repo.stopRealtime()
+    }
+
+    @Test
+    fun `reinstall retires colliding prekeys and publishes a different identity even above the floor`() = runBlocking {
+        val cache = ChatCache()
+        val engine = FakeE2eeEngine()
+        val stream = FakeRealtimeStream()
+        var retired = 0
+        var published = false
+        val repo = repository(cache, engine, stream) { request ->
+            when {
+                request.url.toString() == "https://phone.example.com/v1/keys/me" -> ok(
+                    """{"registrationId":7,"identityKey":"old-install-identity","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":12}""")
+                request.url.toString() == "https://phone.example.com/v1/keys/alice/one-time" -> {
+                    retired += 1
+                    ok("""{"id":$retired,"publicKey":"old-key-$retired"}""")
+                }
+                request.url.toString() == "https://phone.example.com/v1/keys" && request.method == "PUT" -> {
+                    published = true
+                    ok("", code = 204)
+                }
+                else -> fail("unrouted: ${request.method} ${request.url}")
+            }
+        }
+        repo.seedForPreviews(me, emptyList())
+
+        repo.publishE2eeKeys()
+        withTimeout(5_000) { while (!published) delay(10) }
+
+        assertEquals(12, retired)
+        assertTrue(published)
+    }
+
+    @Test
+    fun `sign out wipes protocol state before the same peer is used on another account and server`() = runBlocking {
+        val cache = ChatCache()
+        val engine = FakeE2eeEngine()
+        val stream = FakeRealtimeStream()
+        val routes: (okhttp3.Request) -> okhttp3.Response = { request ->
+            when {
+                request.url.encodedPath == "/v1/keys/bob" -> ok(
+                    """{"username":"bob","registrationId":7,"identityKey":"identity-bob","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                request.url.encodedPath == "/v1/keys/bob/one-time" -> ok("""{"id":4,"publicKey":"otk-4"}""")
+                request.url.encodedPath == "/v1/keys/me" -> ok(
+                    """{"registrationId":7,"identityKey":"identity-self","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                request.url.encodedPath.endsWith("/messages") && request.method == "POST" ->
+                    ok("""{"id":"srv-1","sender":"alice","recipient":"bob","content":"","createdAt":1,"clientKey":"k1"}""", code = 201)
+                else -> fail("unrouted: ${request.method} ${request.url}")
+            }
+        }
+        val first = repository(cache, engine, stream, routes = routes)
+        first.seedForPreviews(me, emptyList())
+        first.send("bob", "first account") {}
+        withTimeout(5_000) { while (cache.history("bob").singleOrNull()?.state != SendState.SENT) delay(10) }
+        assertTrue(engine.hasSession("bob"))
+
+        first.clearSession()
+        assertEquals(1, engine.clearCount)
+        assertFalse(engine.hasSession("bob"))
+
+        val second = repository(cache, engine, stream, baseUrl = "https://other.example.com", routes = routes)
+        second.seedForPreviews(com.patbaumgartner.android.stringtelephone.network.MeResult("carol", "Carol"), emptyList())
+        second.send("bob", "second account") {}
+        withTimeout(5_000) { while (cache.history("bob").singleOrNull()?.state != SendState.SENT) delay(10) }
+        assertEquals(2, engine.processCount("bob"), "the second account must run a new handshake, not reuse the old ratchet")
+    }
+
+    @Test
     fun `search runs client-side over decrypted cache`() = runBlocking {
         val cache = ChatCache()
         val engine = FakeE2eeEngine()
@@ -318,6 +446,45 @@ class StringTelephoneRepositoryE2eeTest {
     }
 
     @Test
+    fun `reinstall also replaces a different identity below the prekey floor`() = runBlocking {
+        val engine = FakeE2eeEngine()
+        var retired = 0
+        var published = false
+        val repo = repository(ChatCache(), engine, FakeRealtimeStream()) { request ->
+            when {
+                request.url.toString() == "https://phone.example.com/v1/keys/me" -> ok(
+                    """{"registrationId":7,"identityKey":"old-install-identity","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":2}""")
+                request.url.toString() == "https://phone.example.com/v1/keys/alice/one-time" -> {
+                    retired += 1
+                    ok("""{"id":$retired,"publicKey":"old-key-$retired"}""")
+                }
+                request.url.toString() == "https://phone.example.com/v1/keys" && request.method == "PUT" -> {
+                    published = true
+                    ok("", code = 204)
+                }
+                else -> fail("unrouted: ${request.method} ${request.url}")
+            }
+        }
+        repo.seedForPreviews(me, emptyList())
+        repo.publishE2eeKeys()
+        withTimeout(5_000) { while (!published) delay(10) }
+        assertEquals(2, retired)
+    }
+
+    @Test
+    fun `matching identity above the floor does not retire or republish valid keys`() = runBlocking {
+        val requests = mutableListOf<String>()
+        val repo = repository(ChatCache(), FakeE2eeEngine(), FakeRealtimeStream()) { request ->
+            requests += "${request.method} ${request.url.encodedPath}"
+            ok("""{"registrationId":7,"identityKey":"fake-identity-base64","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":12}""")
+        }
+        repo.seedForPreviews(me, emptyList())
+        repo.publishE2eeKeys()
+        delay(300)
+        assertEquals(listOf("GET /v1/keys/me"), requests)
+    }
+
+    @Test
     fun `publishE2eeKeys publishes the bundle when one-time prekeys are below the floor`() = runBlocking {
         val cache = ChatCache()
         val engine = FakeE2eeEngine()
@@ -326,7 +493,7 @@ class StringTelephoneRepositoryE2eeTest {
         val repo = repository(cache, engine, stream) { request ->
             when {
                 request.url.toString() == "https://phone.example.com/v1/keys/me" -> ok(
-                    """{"registrationId":7,"identityKey":"identity-alice","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                    """{"registrationId":7,"identityKey":"fake-identity-base64","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
                 request.url.toString() == "https://phone.example.com/v1/keys" && request.method == "PUT" -> {
                     published = true
                     ok("", code = 204, message = "No Content")

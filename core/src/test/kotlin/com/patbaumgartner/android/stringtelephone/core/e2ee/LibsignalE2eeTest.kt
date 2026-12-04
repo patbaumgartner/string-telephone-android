@@ -43,7 +43,7 @@ import kotlin.test.assertTrue
  * `app/.../e2ee/LibsignalEngine.kt`.
  */
 class LibsignalJvmEngine(
-    val store: InMemorySignalProtocolStore = InMemorySignalProtocolStore(
+    var store: InMemorySignalProtocolStore = InMemorySignalProtocolStore(
         IdentityKeyPair.generate(),
         KeyHelper.generateRegistrationId(false),
     ),
@@ -168,6 +168,18 @@ class LibsignalJvmEngine(
 
     override fun clearIdentityChange(peer: String) {
         changedIdentities.remove(peer)
+    }
+
+    override fun clear() {
+        store = InMemorySignalProtocolStore(
+            IdentityKeyPair.generate(),
+            KeyHelper.generateRegistrationId(false),
+        )
+        trusted.clear()
+        changedIdentities.clear()
+        nextPreKeyId = 1
+        nextSignedPreKeyId = 1
+        nextKyberPreKeyId = 1
     }
 }
 

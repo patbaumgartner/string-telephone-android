@@ -88,7 +88,7 @@ check('Repository — ensureSession establishes PQXDH session on first use', rep
 check('Repository — decryptContent/decryptResult with UNDECRYPTABLE_CONTENT fallback', repository.includes('decryptContent') && repository.includes('decryptResult') && repository.includes('UNDECRYPTABLE_CONTENT'));
 check('Repository — honest failure: encryptEnvelopes null -> markFailed / rollback', repository.includes('markFailed') && repository.includes('applyEdited'));
 check('Repository — identityWarnings StateFlow + acknowledgeIdentityChange', repository.includes('_identityWarnings') && repository.includes('identityWarnings: StateFlow') && repository.includes('acknowledgeIdentityChange'));
-check('Repository — identity change warns even when libsignal refuses the handshake', repository.includes('if (changed) _identityWarnings.update'));
+check('Repository — identity change warns even when libsignal refuses the handshake', repository.includes('isIdentityTrusted') && repository.includes('_identityWarnings.update'));
 check('Repository — "I verified it" accepts the currently published identity key', repository.includes('engine.trustIdentity(peer, bundle.identityKey)'));
 check('Repository — e2eeSafetyNumber + publishE2eeKeys top-up (batch 50 / floor 10)', repository.includes('e2eeSafetyNumber') && repository.includes('publishE2eeKeys') && repository.includes('ONE_TIME_PREKEY_BATCH') && repository.includes('ONE_TIME_PREKEY_FLOOR'));
 check('Repository — client-side search over decrypted cache, tombstones excluded', repository.includes('chatCache.history(peer)') && repository.includes('!it.deleted') && repository.includes('contains(query, ignoreCase = true)'));

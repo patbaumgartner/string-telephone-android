@@ -277,7 +277,38 @@ class StringTelephoneRepository(
         scope.launch(sessionJob) {
             client.events.collect { event -> onRealtimeEvent(event) }
         }
+        scope.launch(sessionJob) {
+            var latestGeneration = 0L
+            client.connectionGenerations.collect { generation ->
+                if (generation <= latestGeneration) return@collect
+                latestGeneration = generation
+                if (generation > 1) catchUpAfterReconnect()
+            }
+        }
         client.connect()
+    }
+
+    private fun catchUpAfterReconnect() {
+        scope.launch(sessionJob) {
+            val client = apiProvider() ?: return@launch
+            val me = _account.value.me?.username ?: return@launch
+            try {
+                // Membership may have changed while the socket was down;
+                // refresh addressing before fetching each authoritative page.
+                val contactList = withContext(Dispatchers.IO) { client.contacts() }
+                val groupList = withContext(Dispatchers.IO) { client.groups() }
+                ensureActive()
+                _contacts.value = ContactsState(contacts = contactList)
+                _conversationStates.value = contactList.associate {
+                    it.username to ConversationStateDto(it.pinned, it.muted, it.archived)
+                }
+                _groups.value = groupList
+                contactList.forEach { loadHistory(it.username, me, catchUp = true) }
+                groupList.forEach { loadGroupHistory(it.id, me, catchUp = true) }
+            } catch (_: ApiException) {
+                ensureActive()
+            }
+        }
     }
 
     fun stopRealtime() {
@@ -318,7 +349,6 @@ class StringTelephoneRepository(
      */
     private suspend fun ensureSession(client: CompanionApiClient, peer: String): Boolean {
         val engine = e2ee ?: return false
-        if (engine.hasSession(peer)) return true
         val me = _account.value.me?.username ?: return false
         val bundle: PeerKeyBundleDto = try {
             if (peer == me) {
@@ -331,16 +361,16 @@ class StringTelephoneRepository(
         } catch (_: ApiException) {
             return false
         }
-        // A stored identity that differs from the freshly published one is a
-        // safety-number change (ADR-0015 §3). libsignal refuses the handshake
-        // for an untrusted identity (UntrustedIdentityException), so the send
-        // fails honestly below — but the warning banner must surface either
-        // way, not only when the new session happens to process.
-        val changed = !engine.isIdentityTrusted(peer, bundle.identityKey)
+        // An established ratchet says nothing about the currently published
+        // identity. Always compare it before using that ratchet, and keep an
+        // acknowledged-but-still-rebuilding session blocked as well.
+        if (!engine.isIdentityTrusted(peer, bundle.identityKey) || peer in _identityWarnings.value) {
+            _identityWarnings.update { it + peer }
+            return false
+        }
+        if (engine.hasSession(peer)) return true
         val oneTime = if (peer == me) null else runCatching { client.consumeOneTimePreKey(peer) }.getOrNull()
-        val ok = engine.processPeerBundle(peer, bundle, oneTime).isSuccess
-        if (changed) _identityWarnings.update { it + peer }
-        return ok
+        return engine.processPeerBundle(peer, bundle, oneTime).isSuccess
     }
 
     /**
@@ -383,7 +413,21 @@ class StringTelephoneRepository(
             try {
                 val own = withContext(Dispatchers.IO) { client.ownKeys() }
                 ensureActive()
-                if (own != null && own.oneTimePrekeyCount >= ONE_TIME_PREKEY_FLOOR) return@launch
+                val identityDiffers = own != null && own.identityKey != engine.identityKeyPublicBase64
+                if (own != null && identityDiffers) {
+                    // A reinstall restarts local prekey ids. Retire the old
+                    // install's rows through the existing consume API before
+                    // publishing, otherwise ON CONFLICT DO NOTHING leaves
+                    // public keys whose private halves no longer exist.
+                    val me = _account.value.me?.username ?: return@launch
+                    var remaining = own.oneTimePrekeyCount
+                    while (remaining > 0) {
+                        withContext(Dispatchers.IO) { client.consumeOneTimePreKey(me) } ?: break
+                        remaining -= 1
+                    }
+                } else if (own != null && own.oneTimePrekeyCount >= ONE_TIME_PREKEY_FLOOR) {
+                    return@launch
+                }
                 val bundle = engine.buildKeyBundle(ONE_TIME_PREKEY_BATCH)
                 withContext(Dispatchers.IO) { client.publishKeys(bundle) }
             } catch (_: ApiException) {
@@ -407,17 +451,39 @@ class StringTelephoneRepository(
      * though the user verified the new key.
      */
     fun acknowledgeIdentityChange(peer: String) {
-        e2ee?.clearIdentityChange(peer)
-        _identityWarnings.update { it - peer }
         val engine = e2ee ?: return
         scope.launch(sessionJob) {
             val client = apiProvider() ?: return@launch
+            val me = _account.value.me?.username ?: return@launch
             val bundle = try {
-                withContext(Dispatchers.IO) { client.peerKeys(peer) }
+                if (peer == me) {
+                    withContext(Dispatchers.IO) { client.ownKeys() }?.let { own ->
+                        PeerKeyBundleDto(me, own.registrationId, own.identityKey, own.signedPreKey, own.kyberPreKey, own.oneTimePrekeyCount)
+                    }
+                } else {
+                    withContext(Dispatchers.IO) { client.peerKeys(peer) }
+                }
             } catch (_: ApiException) {
                 return@launch
+            } ?: return@launch
+            val oneTime = if (peer == me) {
+                null
+            } else {
+                try {
+                    withContext(Dispatchers.IO) { client.consumeOneTimePreKey(peer) }
+                } catch (_: ApiException) {
+                    return@launch
+                }
             }
-            if (bundle != null) engine.trustIdentity(peer, bundle.identityKey)
+            engine.trustIdentity(peer, bundle.identityKey)
+            // SessionBuilder archives the old ratchet state and establishes a
+            // fresh PQXDH session. Clear the warning only after that succeeds;
+            // a failed acknowledgement therefore stays blocked, not trusted-
+            // looking but still unable to send.
+            if (engine.processPeerBundle(peer, bundle, oneTime).isSuccess) {
+                engine.clearIdentityChange(peer)
+                _identityWarnings.update { it - peer }
+            }
         }
     }
 
@@ -549,7 +615,7 @@ class StringTelephoneRepository(
             ),
             me,
         )
-        val added = chatCache.append(peer, message)
+        val added = chatCache.appendRealtime(peer, message)
         if (!added || message.fromMe) return
         // A new incoming message un-archives the conversation (Phase 18,
         // WhatsApp behaviour) so it reappears in the main list. The server
@@ -608,7 +674,7 @@ class StringTelephoneRepository(
             me,
         )
         val key = event.groupId
-        val added = chatCache.append(key, message)
+        val added = chatCache.appendRealtime(key, message)
         if (!added || message.fromMe) return
         if (key != activeConversation) {
             _unread.update { it + (key to (it[key] ?: 0) + 1) }
@@ -787,12 +853,12 @@ class StringTelephoneRepository(
         }
     }
 
-    /** Records the leave; the server destroys the bridge on the last leave. */
-    fun leaveGroupCall(groupId: String, bridgeId: String) {
-        scope.launch(sessionJob) {
-            val client = apiProvider() ?: return@launch
+    /** A terminal leave outlives session teardown and uses the captured token. */
+    fun leaveGroupCall(groupId: String, bridgeId: String, authToken: String? = null) {
+        val client = apiProvider() ?: return
+        scope.launch {
             try {
-                withContext(Dispatchers.IO) { client.leaveGroupCall(groupId, bridgeId) }
+                withContext(Dispatchers.IO) { client.leaveGroupCall(groupId, bridgeId, authToken) }
             } catch (_: ApiException) {
                 // The bridge reclaims itself: a missed leave keeps the call
                 // open until the last real member leaves (retry loop).
@@ -801,18 +867,26 @@ class StringTelephoneRepository(
     }
 
     /** Loads one group conversation's history under its group id key. */
-    fun loadGroupHistory(groupId: String, myUsername: String) {
+    fun loadGroupHistory(groupId: String, myUsername: String, catchUp: Boolean = false) {
         scope.launch(sessionJob) {
             val client = apiProvider() ?: return@launch
             val error = historyErrors.getOrPut(groupId) { MutableStateFlow(false) }
             error.value = false
             try {
-                val page = withContext(Dispatchers.IO) { client.groupMessages(groupId, null) }
-                ensureActive()
-                for (m in page.messages) {
-                    // Group rows decrypt under the author's session (ADR-0015 §5).
-                    chatCache.append(groupId, ChatMessage.fromServer(decryptResult(m, myUsername), myUsername))
-                }
+                var cursor: String? = null
+                val seenCursors = mutableSetOf<String>()
+                do {
+                    val page = withContext(Dispatchers.IO) { client.groupMessages(groupId, cursor) }
+                    ensureActive()
+                    for (m in page.messages) {
+                        // Group rows decrypt under the author's session (ADR-0015 §5).
+                        val previous = chatCache.findByServerId(m.id)
+                        val message = ChatMessage.fromServer(decryptResult(m, myUsername), myUsername)
+                        val added = chatCache.append(groupId, message)
+                        if (catchUp) reconcileCatchUpUnread(groupId, previous, message, added)
+                    }
+                    cursor = page.nextCursor?.takeIf { seenCursors.add(it) }
+                } while (cursor != null)
             } catch (_: ApiException) {
                 ensureActive()
                 error.value = true
@@ -966,16 +1040,20 @@ class StringTelephoneRepository(
     fun deleteGroupMessage(groupId: String, message: ChatMessage) {
         val me = _account.value.me?.username ?: return
         val serverId = message.serverId ?: return
+        val previous = chatCache.findByServerId(serverId) ?: message
         chatCache.applyDeleted(serverId, System.currentTimeMillis(), me)
         scope.launch(sessionJob) {
-            val client = apiProvider() ?: return@launch
+            val client = apiProvider()
+            if (client == null) {
+                chatCache.restore(groupId, previous)
+                return@launch
+            }
             try {
                 withContext(Dispatchers.IO) { client.deleteGroupMessage(groupId, serverId) }
                 ensureActive()
             } catch (_: ApiException) {
                 ensureActive()
-                chatCache.applyDeleted(serverId, 0L, null)
-                loadGroupHistory(groupId, me)
+                chatCache.restore(groupId, previous)
             }
         }
     }
@@ -990,6 +1068,20 @@ class StringTelephoneRepository(
     }
 
     fun isActiveConversation(peer: String): Boolean = activeConversation == peer
+
+    private fun reconcileCatchUpUnread(peer: String, previous: ChatMessage?, current: ChatMessage, added: Boolean) {
+        if (current.fromMe) return
+        if (current.readAtEpochMs != null) {
+            if (previous != null && previous.readAtEpochMs == null) {
+                _unread.update { counts ->
+                    val count = counts[peer] ?: return@update counts
+                    if (count <= 1) counts - peer else counts + (peer to count - 1)
+                }
+            }
+        } else if (added && peer != activeConversation) {
+            _unread.update { it + (peer to (it[peer] ?: 0) + 1) }
+        }
+    }
 
     /**
      * Clears the local unread badge of [peer]. This is a local counter only:
@@ -1066,19 +1158,27 @@ class StringTelephoneRepository(
      * may be closed, and only the foreground chat screen may mark read
      * (ADR-0010).
      */
-    fun loadHistory(peer: String, myUsername: String) {
+    fun loadHistory(peer: String, myUsername: String, catchUp: Boolean = false) {
         scope.launch(sessionJob) {
             val client = apiProvider() ?: return@launch
             val error = historyErrors.getOrPut(peer) { MutableStateFlow(false) }
             error.value = false
             try {
-                val page = withContext(Dispatchers.IO) { client.messages(peer, null) }
-                ensureActive()
-                for (m in page.messages) {
-                    // Encrypted history rows (ADR-0015) decrypt per row: under
-                    // the sender's session, or the self session for own rows.
-                    chatCache.append(peer, ChatMessage.fromServer(decryptResult(m, myUsername), myUsername))
-                }
+                var cursor: String? = null
+                val seenCursors = mutableSetOf<String>()
+                do {
+                    val page = withContext(Dispatchers.IO) { client.messages(peer, cursor) }
+                    ensureActive()
+                    for (m in page.messages) {
+                        // Encrypted history rows (ADR-0015) decrypt per row: under
+                        // the sender's session, or the self session for own rows.
+                        val previous = chatCache.findByServerId(m.id)
+                        val message = ChatMessage.fromServer(decryptResult(m, myUsername), myUsername)
+                        val added = chatCache.append(peer, message)
+                        if (catchUp) reconcileCatchUpUnread(peer, previous, message, added)
+                    }
+                    cursor = page.nextCursor?.takeIf { seenCursors.add(it) }
+                } while (cursor != null)
             } catch (_: ApiException) {
                 ensureActive()
                 error.value = true
@@ -1274,19 +1374,20 @@ class StringTelephoneRepository(
     fun deleteMessage(peer: String, message: ChatMessage) {
         val me = _account.value.me?.username ?: return
         val serverId = message.serverId ?: return
+        val previous = chatCache.findByServerId(serverId) ?: message
         chatCache.applyDeleted(serverId, System.currentTimeMillis(), me)
         scope.launch(sessionJob) {
-            val client = apiProvider() ?: return@launch
+            val client = apiProvider()
+            if (client == null) {
+                chatCache.restore(peer, previous)
+                return@launch
+            }
             try {
                 withContext(Dispatchers.IO) { client.deleteMessage(peer, serverId) }
                 ensureActive()
             } catch (_: ApiException) {
                 ensureActive()
-                // Roll the optimistic tombstone back; history load reconciles.
-                chatCache.applyDeleted(serverId, 0L, null)
-                // Re-fetching is the honest reconciliation for a tombstone
-                // that may or may not have landed: reload this conversation.
-                loadHistory(peer, me)
+                chatCache.restore(peer, previous)
             }
         }
     }
@@ -1402,6 +1503,7 @@ class StringTelephoneRepository(
 
     fun clearSession() {
         sessionJob.cancel()
+        e2ee?.clear()
         sessionJob = SupervisorJob(scope.coroutineContext[Job])
         stopRealtime()
         _account.value = AccountState()

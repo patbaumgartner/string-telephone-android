@@ -48,15 +48,18 @@ Take option 3, with the following rules:
    leaves (`confbridge kick <bridge> all` over the AMI `Command` action; an
    empty confbridge destroys itself). A crashed/stale bridge is reclaimed by
    the existing PBX retry loop.
-3. **The dialplan is static and generic.** `extensions-managed.conf` gains
-   one pattern: `exten => _[c][o][n][f]-.,1,Confbridge(${EXTEN})` — the bridge id
+3. **The dialplan is static and generic.** Before `Confbridge`, the pattern
+   calls `/internal/pbx/conference-access` with the existing PBX credential;
+   empty, unauthorized or error responses hang up instead. The bridge id
    travels in the dialed extension. Adding/removing groups never touches the
-   PBX; only this one-time pattern addition does.
+   PBX configuration.
 4. **Membership is the only authorisation, enforced server-side.** The app
    never dials a bridge id it invented: it asks the API, which checks live
    membership (404 for non-members, as everywhere in groups) and returns the
-   bridge id. Joining uses the same check. Non-member invite paths do not
-   exist.
+   bridge id. Joining uses the same check. The actual SIP entrance repeats
+   that check against current membership and active-account state, so a
+   non-member or removed member cannot bypass REST authorization by dialing
+   a known bridge id.
 5. **Ring all at once; skip busy members.** The caller's INVITE reaches the
    bridge, and the fan-out of ringing happens through the existing realtime
    stream: every other member's devices receive a `group-call-invite` frame
@@ -89,6 +92,12 @@ Take option 3, with the following rules:
    ringing needs a live process, answering opens the app through the
    microphone gate, the microphone FGS covers the call, and there is no
    camera FGS — video only while the call screen is visible.
+10. **Concurrent starts and failed destroys reconcile safely.** PostgreSQL
+    enforces one active row per group; the losing starter receives the same
+    call with 200. A destroy is marked `end_requested_at` before the AMI call,
+    and only successful destruction ends the row or fans out `ended`. The
+    scheduled reconciler retries pending destroys and reclaims empty bridges
+    after the initial dial grace period.
 
 ## Consequences
 

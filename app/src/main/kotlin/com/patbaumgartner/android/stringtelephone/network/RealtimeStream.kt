@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.SharedFlow
 interface RealtimeStream {
     val events: SharedFlow<RealtimeEvent>
 
+    /** Monotonically increasing successful connections; generation two onward is a reconnect catch-up trigger. */
+    val connectionGenerations: SharedFlow<Long>
+
     /** Starts (or restarts) the connection. */
     fun connect()
 

@@ -1,6 +1,7 @@
 package com.patbaumgartner.stringtelephone
 
 import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.transaction.support.TransactionTemplate
 
 /**
  * Group chat store (Phase 19, ADR-0012): membership lives in its own
@@ -37,7 +38,7 @@ data class GroupWithMembers(
     fun isMember(username: String): Boolean = members.any { it.username == username }
 }
 
-class Groups(private val db: JdbcClient) {
+class Groups(private val db: JdbcClient, private val tx: TransactionTemplate) {
 
     companion object {
         const val MAX_NAME = 64
@@ -63,24 +64,27 @@ class Groups(private val db: JdbcClient) {
     )
 
     /**
-     * Creates a group with [creator] as its sole ADMIN member. Both writes
-     * run in one narrowly scoped transaction (AGENTS.md rule): group row
-     * plus membership row, no outer calls inside.
+     * Creates a group with [creator] as ADMIN and the listed members in one
+     * transaction. The cap is checked before the first write so an oversized
+     * request cannot leave a partially populated group behind.
      */
-    fun create(name: String, creator: String): GroupWithMembers {
+    fun create(name: String, creator: String, members: List<String> = emptyList()): GroupWithMembers {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "name must not be blank" }
         require(trimmed.length <= MAX_NAME) { "name too long (max $MAX_NAME)" }
+        val additionalMembers = members.distinct().filter { it != creator }
+        require(additionalMembers.size + 1 <= MAX_MEMBERS) { "at most $MAX_MEMBERS members" }
         val id = newId()
         val now = System.currentTimeMillis()
-        db.sql(
-            "INSERT INTO groups(id, name, creator, created_at, updated_at) VALUES(:id, :name, :creator, :createdAt, :updatedAt)",
-        ).param("id", id).param("name", trimmed).param("creator", creator)
-            .param("createdAt", now).param("updatedAt", now).update()
-        db.sql(
-            "INSERT INTO group_members(group_id, username, role, joined_at) VALUES(:groupId, :username, 'ADMIN', :joinedAt)",
-        ).param("groupId", id).param("username", creator).param("joinedAt", now).update()
-        return withMembers(find(id)!!)
+        return requireNotNull(tx.execute {
+            db.sql(
+                "INSERT INTO groups(id, name, creator, created_at, updated_at) VALUES(:id, :name, :creator, :createdAt, :updatedAt)",
+            ).param("id", id).param("name", trimmed).param("creator", creator)
+                .param("createdAt", now).param("updatedAt", now).update()
+            insertMember(id, creator, "ADMIN", now)
+            additionalMembers.forEach { insertMember(id, it, "MEMBER", now) }
+            withMembers(checkNotNull(find(id)))
+        })
     }
 
     fun find(groupId: String): GroupRecord? =
@@ -125,15 +129,27 @@ class Groups(private val db: JdbcClient) {
      * group must not exceed [MAX_MEMBERS]; an existing member is a no-op
      * (idempotent add).
      */
-    fun addMember(groupId: String, username: String): List<GroupMemberRecord> {
-        if (member(groupId, username) != null) return members(groupId)
-        val count = members(groupId).size
+    fun addMember(groupId: String, username: String): List<GroupMemberRecord> = requireNotNull(tx.execute {
+        // Every concurrent addition serializes on this group row. The count and
+        // insert therefore observe one stable membership set without holding a
+        // transaction across any network call.
+        db.sql("SELECT id FROM groups WHERE id = :groupId FOR UPDATE")
+            .param("groupId", groupId).query(String::class.java).optional()
+            .orElseThrow { IllegalArgumentException("no such group") }
+        if (member(groupId, username) != null) return@execute members(groupId)
+        val count = db.sql("SELECT count(*) FROM group_members WHERE group_id = :groupId")
+            .param("groupId", groupId).query(Int::class.java).single()
         require(count < MAX_MEMBERS) { "at most $MAX_MEMBERS members" }
+        insertMember(groupId, username, "MEMBER", System.currentTimeMillis())
+        members(groupId)
+    })
+
+    private fun insertMember(groupId: String, username: String, role: String, joinedAt: Long) {
         db.sql(
-            "INSERT INTO group_members(group_id, username, role, joined_at) VALUES(:groupId, :username, 'MEMBER', :joinedAt)",
-        ).param("groupId", groupId).param("username", username)
-            .param("joinedAt", System.currentTimeMillis()).update()
-        return members(groupId)
+            "INSERT INTO group_members(group_id, username, role, joined_at) " +
+                "VALUES(:groupId, :username, :role, :joinedAt)",
+        ).param("groupId", groupId).param("username", username).param("role", role)
+            .param("joinedAt", joinedAt).update()
     }
 
     /**

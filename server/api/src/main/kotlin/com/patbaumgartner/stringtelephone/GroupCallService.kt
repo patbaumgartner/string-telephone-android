@@ -1,5 +1,6 @@
 package com.patbaumgartner.stringtelephone
 
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.HttpStatus
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.support.TransactionTemplate
@@ -18,6 +19,8 @@ import org.springframework.transaction.support.TransactionTemplate
  *  - every state change fans out to the members through the realtime hub so
  *    devices ring, stop ringing and show "in call" without polling.
  */
+data class GroupCallStart(val call: GroupCallRecord, val created: Boolean)
+
 class GroupCallService(
     private val tx: TransactionTemplate,
     private val groups: Groups,
@@ -25,6 +28,7 @@ class GroupCallService(
     private val pbx: PbxGateway,
     private val hub: WsHub,
     private val accounts: AccountService,
+    private val users: Users,
 ) {
     private val log = org.slf4j.LoggerFactory.getLogger(GroupCallService::class.java)
 
@@ -35,9 +39,9 @@ class GroupCallService(
      * clients' business; the frame lists every member so each device can
      * decide locally (ADR-0014 rule 5: busy members auto-decline).
      */
-    fun start(groupId: String, caller: String, withVideo: Boolean): GroupCallRecord {
+    fun start(groupId: String, caller: String, withVideo: Boolean): GroupCallStart {
         val group = memberGroup(caller, groupId)
-        calls.activeForGroup(groupId)?.let { return it }
+        calls.activeForGroup(groupId)?.let { return GroupCallStart(it, created = false) }
         val bridgeId = calls.newBridgeId()
         accounts.withReconcileLock { pbx.openConference(bridgeId, withVideo) }
         val now = System.currentTimeMillis()
@@ -45,13 +49,17 @@ class GroupCallService(
             tx.executeWithoutResult {
                 calls.open(bridgeId, groupId, caller, withVideo, now)
             }
+        } catch (error: DataIntegrityViolationException) {
+            // A concurrent first start won the unique active-row race.
+            runCatching { accounts.withReconcileLock { pbx.destroyConference(bridgeId) } }
+            return GroupCallStart(calls.activeForGroup(groupId) ?: throw error, created = false)
         } catch (error: Exception) {
             // The row is the source of truth; a bridge without a row is a leak.
             runCatching { accounts.withReconcileLock { pbx.destroyConference(bridgeId) } }
             throw error
         }
         hub.broadcastGroupCallInvite(groupId, bridgeId, caller, group.memberNames() - caller, withVideo)
-        return calls.find(bridgeId)!!
+        return GroupCallStart(calls.find(bridgeId)!!, created = true)
     }
 
     /**
@@ -92,13 +100,41 @@ class GroupCallService(
      * closes the row, then tells the group.
      */
     fun end(groupId: String, bridgeId: String, reason: String, by: String) {
-        runCatching { accounts.withReconcileLock { pbx.destroyConference(bridgeId) } }
-            .onFailure { log.warn("Bridge {} destroy failed, retry loop will reclaim: {}", bridgeId, it.message) }
+        calls.requestEnd(bridgeId, System.currentTimeMillis())
+        accounts.withReconcileLock { pbx.destroyConference(bridgeId) }
         calls.end(bridgeId, System.currentTimeMillis())
-        // Every member learns the call is over — ringing devices stop, the
-        // starter's UI clears. Not only the bridge members.
+        // Every member learns the call is over only after media actually stopped.
         val members = groups.find(groupId)?.let { groups.withMembers(it).memberNames() } ?: emptyList()
         hub.broadcastGroupCallState(groupId, bridgeId, "ended", by, members, reason)
+    }
+
+    /** Retries pending destroys and closes empty bridges after the initial dial grace. */
+    @org.springframework.scheduling.annotation.Scheduled(initialDelay = 15_000, fixedDelay = 15_000)
+    fun reconcile() {
+        val now = System.currentTimeMillis()
+        calls.active().forEach { call ->
+            if (call.endRequestedAt != null) {
+                runCatching { end(call.groupId, call.bridgeId, "last-member-left", call.starter) }
+                    .onFailure { log.warn("Bridge {} destroy is still pending: {}", call.bridgeId, it.message) }
+                return@forEach
+            }
+            if (now - call.startedAt < START_GRACE_MS) return@forEach
+            val actual = runCatching { accounts.withReconcileLock { pbx.conferenceMembers(call.bridgeId) } }
+                .getOrElse { return@forEach }
+            if (actual.isEmpty()) {
+                runCatching { end(call.groupId, call.bridgeId, "no-pbx-participants", "reconciler") }
+                    .onFailure { log.warn("Empty bridge {} could not be reclaimed: {}", call.bridgeId, it.message) }
+            } else {
+                val stale = calls.participants(call.bridgeId).map { it.username } - actual.toSet()
+                stale.forEach { username -> calls.leave(call.bridgeId, username, now) }
+            }
+        }
+    }
+
+    /** Authorizes the actual SIP entrance against live membership, not a REST join record. */
+    fun conferenceAccess(bridgeId: String, username: String): Boolean {
+        val call = calls.find(bridgeId) ?: return false
+        return call.endedAt == null && users.find(username)?.active == true && groups.isMember(call.groupId, username)
     }
 
     /** The group's active call for the "call in progress" UI hint; membership-checked. */
@@ -119,5 +155,9 @@ class GroupCallService(
         val call = calls.find(bridgeId) ?: throw ApiFailure(HttpStatus.NOT_FOUND, "no such call")
         if (call.groupId != groupId) throw ApiFailure(HttpStatus.NOT_FOUND, "no such call")
         return call
+    }
+
+    private companion object {
+        const val START_GRACE_MS = 45_000L
     }
 }

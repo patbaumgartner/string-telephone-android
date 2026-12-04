@@ -137,28 +137,104 @@ class ChatCache {
     @Synchronized
     fun peers(): List<String> = byPeer.keys.toList()
 
-    /** Adds [message] unless one with the same client key is cached; returns whether it was new. */
+    /**
+     * Adds an optimistic message or reconciles an authoritative history row.
+     * Server ids are the primary identity. Client keys reconcile an optimistic
+     * row only for the same sender in the same conversation, so two authors
+     * that happen to choose the same key can never suppress each other.
+     */
     @Synchronized
-    fun append(peer: String, message: ChatMessage): Boolean {
+    fun append(peer: String, message: ChatMessage): Boolean = upsert(peer, message, authoritative = true)
+
+    /** Merges a realtime row without discarding annotations absent from its frame. */
+    @Synchronized
+    fun appendRealtime(peer: String, message: ChatMessage): Boolean = upsert(peer, message, authoritative = false)
+
+    private fun upsert(peer: String, message: ChatMessage, authoritative: Boolean): Boolean {
         val list = byPeer.getOrPut(peer) { ArrayList() }
-        val existing = list.indexOfFirst { it.clientKey == message.clientKey }
+        val existing = list.indexOfFirst { candidate ->
+            (message.serverId != null && candidate.serverId == message.serverId) ||
+                (candidate.clientKey == message.clientKey && candidate.sender == message.sender &&
+                    (candidate.serverId == null || message.serverId == null))
+        }
         if (existing >= 0) {
-            // The server record wins for delivery state: it knows the durable id
-            // and the read timestamp. A local READ is never downgraded, because
-            // a history page fetched before the receipt may still say unread.
             val current = list[existing]
-            val merged = current.copy(
-                serverId = message.serverId ?: current.serverId,
-                state = if (current.state == SendState.READ) SendState.READ else message.state,
-                readAtEpochMs = message.readAtEpochMs ?: current.readAtEpochMs,
-            )
+            val merged = merge(current, message, authoritative)
             if (merged != current) {
                 list[existing] = merged
+                list.sortBy { it.sentAtEpochMs }
                 emit(peer)
             }
             return false
         }
         list += message
+        list.sortBy { it.sentAtEpochMs }
+        emit(peer)
+        return true
+    }
+
+    private fun merge(current: ChatMessage, incoming: ChatMessage, authoritative: Boolean): ChatMessage {
+        // Receipts and failures are monotonic: an older page or duplicated
+        // realtime frame cannot move a visible message backwards.
+        val readAt = current.readAtEpochMs ?: incoming.readAtEpochMs
+        val state = when {
+            readAt != null || current.state == SendState.READ || incoming.state == SendState.READ -> SendState.READ
+            current.state == SendState.FAILED -> SendState.FAILED
+            else -> incoming.state
+        }
+        if (!authoritative) {
+            return current.copy(
+                serverId = incoming.serverId ?: current.serverId,
+                state = state,
+                readAtEpochMs = readAt,
+            )
+        }
+
+        val deletedAt = current.deletedAtEpochMs ?: incoming.deletedAtEpochMs
+        val currentEditIsNewer = current.editedAtEpochMs != null &&
+            (incoming.editedAtEpochMs == null || current.editedAtEpochMs > incoming.editedAtEpochMs)
+        val keepContent = deletedAt != null || currentEditIsNewer
+        val readBy = current.readBy + incoming.readBy
+        val hasGroupReadState = current.readCount != null || incoming.readCount != null || readBy.isNotEmpty()
+        return current.copy(
+            serverId = incoming.serverId ?: current.serverId,
+            clientKey = incoming.clientKey,
+            fromMe = incoming.fromMe,
+            sender = incoming.sender,
+            content = if (keepContent) current.content.ifEmpty { incoming.content } else incoming.content,
+            sentAtEpochMs = incoming.sentAtEpochMs,
+            state = state,
+            readAtEpochMs = readAt,
+            type = incoming.type,
+            mediaId = incoming.mediaId,
+            width = incoming.width,
+            height = incoming.height,
+            reactions = incoming.reactions,
+            replyToId = incoming.replyToId,
+            deletedAtEpochMs = deletedAt,
+            deletedBy = if (current.deletedAtEpochMs != null) current.deletedBy else incoming.deletedBy,
+            durationMs = incoming.durationMs,
+            waveform = incoming.waveform,
+            editedAtEpochMs = maxOf(current.editedAtEpochMs ?: Long.MIN_VALUE, incoming.editedAtEpochMs ?: Long.MIN_VALUE)
+                .takeIf { it != Long.MIN_VALUE },
+            groupId = incoming.groupId,
+            readCount = if (hasGroupReadState) {
+                maxOf(current.readCount ?: 0, incoming.readCount ?: 0, readBy.size)
+            } else {
+                null
+            },
+            readBy = readBy,
+        )
+    }
+
+    /** Restores the exact pre-optimistic object after a failed destructive request. */
+    @Synchronized
+    fun restore(peer: String, message: ChatMessage): Boolean {
+        val serverId = message.serverId ?: return false
+        val list = byPeer[peer] ?: return false
+        val index = list.indexOfFirst { it.serverId == serverId }
+        if (index < 0) return false
+        list[index] = message
         list.sortBy { it.sentAtEpochMs }
         emit(peer)
         return true
@@ -340,7 +416,10 @@ class ChatCache {
                 if (counted.size == message.readBy.size) continue
                 entry.value[index] = message.copy(
                     readBy = counted,
-                    readCount = counted.size,
+                    // History exposes an aggregate count but not necessarily the
+                    // reader identities. A new known reader adds to that
+                    // authoritative baseline instead of resetting it to one.
+                    readCount = maxOf((message.readCount ?: message.readBy.size) + 1, counted.size),
                     readAtEpochMs = message.readAtEpochMs ?: readAtEpochMs,
                 )
                 touched = true

@@ -94,10 +94,10 @@ check('V14 — group_message_reads per-member reads', migration.includes('CREATE
 
 // ── Server: Groups store ─────────────────────────────────────────────────────
 
-check('Store — creator becomes sole ADMIN in one transaction path', groupsStore.includes("VALUES(:groupId, :username, 'ADMIN', :joinedAt)"));
+check('Store — creator becomes sole ADMIN in one transaction path', groupsStore.includes('insertMember(id, creator, "ADMIN", now)') && groupsStore.includes('tx.execute'));
 check('Store — name validated (blank, max 64)', groupsStore.includes('MAX_NAME = 64') && groupsStore.includes('name must not be blank'));
 check('Store — member cap 32 with require', groupsStore.includes('MAX_MEMBERS = 32') && groupsStore.includes('at most $MAX_MEMBERS members'));
-check('Store — idempotent add (existing member no-op)', groupsStore.includes('if (member(groupId, username) != null) return members(groupId)'));
+check('Store — idempotent add (existing member no-op)', groupsStore.includes('if (member(groupId, username) != null) return@execute members(groupId)'));
 check('Store — admin removes others, member removes self, admin cannot leave', groupsStore.includes('require(target == acting || actor.role == "ADMIN")') && groupsStore.includes('the admin disbands instead of leaving'));
 check('Store — non-member removal returns null (404 upstream)', groupsStore.includes('val actor = member(groupId, acting) ?: return null'));
 check('Store — disband deletes the group row (membership/messages cascade)', groupsStore.includes('DELETE FROM groups WHERE id = :id'));
@@ -139,7 +139,7 @@ check('WsHub — group typing excludes the composer', ws.includes('sessions.send
 check('WsFrames — group frames and reader field', wsFrames.includes('"group-message"') && wsFrames.includes('fun groupNewMessage(message: MessageRecord, envelope: String? = null)') && wsFrames.includes('"group-message-read"') && wsFrames.includes('WsGroupMessageReadEvent(groupId, reader, mark.messageIds, mark.readAt)') && wsFrames.includes('"group-reaction"') && wsFrames.includes('"group-deleted"') && wsFrames.includes('WsTypingEvent(from, typing, groupId)'));
 check('Main — send-path fan-out routes group rows by membership', main.includes('if (stored.groupId == null)') && main.includes('hub.broadcastGroupMessage(stored, groups.memberNames(stored.groupId))'));
 check('Main — incoming group message un-archives for every member but the author', main.includes('for (member in groups.memberNames(stored.groupId))') && main.includes('if (member != stored.sender) conversationStates.unarchive(member, stored.sender)'));
-check('Main — groups bean wired', main.includes('fun groups(jdbcClient: JdbcClient) = Groups(jdbcClient)'));
+check('Main — groups bean wired with transactions', main.includes('fun groups(jdbcClient: JdbcClient, tx: TransactionTemplate) = Groups(jdbcClient, tx)'));
 
 // ── Core ─────────────────────────────────────────────────────────────────────
 
@@ -165,7 +165,7 @@ check('Repository — refreshGroups reloads from the server', repository.include
 check('Repository — createGroup prepends and opens', repository.includes('fun createGroup(name: String, members: List<String>, onResult: (GroupDto?) -> Unit)') && repository.includes('_groups.value = listOf(created) + _groups.value'));
 check('Repository — rename/add/remove update the list in place', repository.includes('fun renameGroup(groupId: String, name: String, onResult: (GroupDto?) -> Unit)') && repository.includes('fun addGroupMember(groupId: String, username: String, onResult: (GroupDto?) -> Unit)') && repository.includes('fun removeGroupMember(groupId: String, username: String, onResult: (GroupDto?) -> Unit)') && repository.includes('private fun replaceGroup(updated: GroupDto)'));
 check('Repository — disband reports and drops the group', repository.includes('fun disbandGroup(groupId: String, onResult: (Boolean) -> Unit)'));
-check('Repository — group history, send, read, reaction paths', repository.includes('fun loadGroupHistory(groupId: String, myUsername: String)') && repository.includes('fun sendGroup(groupId: String, content: String, replyToId: String? = null, onResult: (Boolean) -> Unit)') && repository.includes('fun markGroupConversationRead(groupId: String, upToMessageId: String?)') && repository.includes('fun toggleGroupReaction(groupId: String, message: ChatMessage, emoji: String)'));
+check('Repository — group history, send, read, reaction paths', repository.includes('fun loadGroupHistory(groupId: String, myUsername: String') && repository.includes('fun sendGroup(groupId: String, content: String, replyToId: String? = null, onResult: (Boolean) -> Unit)') && repository.includes('fun markGroupConversationRead(groupId: String, upToMessageId: String?)') && repository.includes('fun toggleGroupReaction(groupId: String, message: ChatMessage, emoji: String)'));
 check('Repository — group typing notify/stop', repository.includes('fun notifyGroupTyping(groupId: String)') && repository.includes('fun sendGroupTypingStop(groupId: String)'));
 check('ChatCache — per-member group read convergence', chatCache.includes('fun applyGroupRead(groupId: String, reader: String, messageIds: Set<String>, readAtEpochMs: Long): String?'));
 check('ChatCache — messages carry sender + groupId + readers', chatCache.includes('val sender: String = "",') && chatCache.includes('val groupId: String? = null,') && chatCache.includes('val readBy: Set<String> = emptySet(),'));

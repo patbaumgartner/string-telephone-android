@@ -134,22 +134,16 @@ class ApiController(
     fun createGroup(request: HttpServletRequest, @RequestBody body: CreateGroupRequest): ResponseEntity<GroupDto> {
         val me = principal(request)
         val members = body.members.distinct().filter { it != me.username }
+        if (members.size + 1 > Groups.MAX_MEMBERS) throw ApiFailure(HttpStatus.BAD_REQUEST, "too many members")
         for (member in members) {
             if (users.find(member)?.active != true) throw ApiFailure(HttpStatus.NOT_FOUND, "no such user: $member")
         }
         val created = try {
-            groups.create(body.name, me.username)
+            groups.create(body.name, me.username, members)
         } catch (_: IllegalArgumentException) {
             throw ApiFailure(HttpStatus.BAD_REQUEST, "invalid group name")
         }
-        for (member in members) {
-            try {
-                groups.addMember(created.group.id, member)
-            } catch (_: IllegalArgumentException) {
-                throw ApiFailure(HttpStatus.BAD_REQUEST, "too many members")
-            }
-        }
-        return ResponseEntity.status(HttpStatus.CREATED).body(groupDto(groups.withMembers(created.group)))
+        return ResponseEntity.status(HttpStatus.CREATED).body(groupDto(created))
     }
 
     @GetMapping("/v1/groups")
@@ -548,8 +542,10 @@ class ApiController(
         if (existing != null) {
             return ResponseEntity.ok(GroupCallDto(existing.bridgeId, existing.groupId, existing.starter, existing.withVideo, existing.startedAt))
         }
-        val call = groupCalls.start(groupId, me.username, body?.withVideo ?: false)
-        return ResponseEntity.status(HttpStatus.CREATED).body(GroupCallDto(call.bridgeId, call.groupId, call.starter, call.withVideo, call.startedAt))
+        val result = groupCalls.start(groupId, me.username, body?.withVideo ?: false)
+        val call = result.call
+        return ResponseEntity.status(if (result.created) HttpStatus.CREATED else HttpStatus.OK)
+            .body(GroupCallDto(call.bridgeId, call.groupId, call.starter, call.withVideo, call.startedAt))
     }
 
     /** The group's active call, when one is running (the "call in progress" hint). */

@@ -251,7 +251,7 @@ Any member may start a call.
 | `POST /v1/groups/{groupId}/calls` | `{"withVideo":false}` (optional) | Starts a call: opens the bridge, records it, fans `group-call-invite` to every member except the starter. `201` with the call; a call already running returns `200` with the same bridge (idempotent). PBX failure is an explicit `503`. |
 | `GET /v1/groups/{groupId}/calls/active` | none | The group's active call, or literal `null` when none is running. |
 | `POST /v1/groups/{groupId}/calls/{bridgeId}/join` | none | Records a member joining the bridge their device just dialled; fans `group-call-state` (`joined`) to every group member. `404` for non-members or unknown bridge. |
-| `POST /v1/groups/{groupId}/calls/{bridgeId}/leave` | none | Records a member leaving and fans `group-call-state` (`left`); the **last leave** destroys the bridge, ends the call and fans `ended` with `reason:"last-member-left"`. Idempotent re-leave is harmless. |
+| `POST /v1/groups/{groupId}/calls/{bridgeId}/leave` | none | Records a member leaving and fans `group-call-state` (`left`); the **last leave** destroys the bridge, ends the call and fans `ended` with `reason:"last-member-left"`. A failed destroy returns `503`, leaves the call pending, and is retried by reconciliation; clients are never told `ended` while media remains live. Idempotent re-leave is harmless. |
 
 ```json
 {
@@ -264,8 +264,11 @@ Any member may start a call.
 ```
 
 **Media path** (unchanged SIP flows): the app dials `sip:conf-<bridgeId>@…`
-through its normal registration; Asterisk's static dialplan pattern
-`exten => _[c][o][n][f]-.,1,Confbridge(${EXTEN})` routes any bridge. Busy members
+through its normal registration. Before the static `Confbridge(${EXTEN})`
+entry, Asterisk calls the private `/internal/pbx/conference-access` endpoint
+using the existing PBX credential. Only an active current group member is
+admitted; non-members, removed members, disabled users and lookup failures
+are rejected. Busy members
 are handled client-side: a device already in a call auto-declines (the
 existing one-call policy, ADR-0006), which reads to the caller as
 "unavailable". Video inside the bridge is VP8 relayed like pairwise calls.

@@ -5,6 +5,7 @@ import com.patbaumgartner.android.stringtelephone.chat.ChatMessage
 import com.patbaumgartner.android.stringtelephone.chat.SendState
 import com.patbaumgartner.android.stringtelephone.core.ContactDto
 import com.patbaumgartner.android.stringtelephone.core.RealtimeEvent
+import com.patbaumgartner.android.stringtelephone.network.CompanionApiClient
 import com.patbaumgartner.android.stringtelephone.network.MeResult
 import com.patbaumgartner.android.stringtelephone.network.RealtimeStream
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,8 @@ class StringTelephoneRepositoryRealtimeTest {
     private class FakeRealtimeStream : RealtimeStream {
         private val flow = MutableSharedFlow<RealtimeEvent>(replay = 16)
         override val events: SharedFlow<RealtimeEvent> = flow
+        val connectionFlow = MutableSharedFlow<Long>(replay = 16)
+        override val connectionGenerations: SharedFlow<Long> = connectionFlow
         var connected = false
         var disconnected = false
 
@@ -37,6 +40,7 @@ class StringTelephoneRepositoryRealtimeTest {
         }
 
         suspend fun emit(event: RealtimeEvent) = flow.emit(event)
+        suspend fun emitConnection(generation: Long) = connectionFlow.emit(generation)
     }
 
     private fun repository(cache: ChatCache, stream: RealtimeStream): StringTelephoneRepository =
@@ -45,6 +49,28 @@ class StringTelephoneRepositoryRealtimeTest {
             chatCache = cache,
             realtimeFactory = { stream },
         )
+
+    private fun repository(
+        cache: ChatCache,
+        stream: RealtimeStream,
+        routes: (okhttp3.Request) -> okhttp3.Response,
+    ): StringTelephoneRepository {
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain -> routes(chain.request()) }.build()
+        val client = CompanionApiClient("https://phone.example.com", { "token" }, http)
+        return StringTelephoneRepository({ client }, cache, { stream })
+    }
+
+    private fun response(body: String, code: Int = 200): okhttp3.Response =
+        okhttp3.Response.Builder()
+            .request(okhttp3.Request.Builder().url("https://phone.example.com/test").build())
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(code)
+            .message(if (code in 200..299) "OK" else "Error")
+            .body(okhttp3.ResponseBody.create(null, body))
+            .build()
+
+    private fun messageJson(id: String, content: String = "message-$id", createdAt: Long = 1): String =
+        """{"id":"$id","sender":"bob","recipient":"alice","content":"$content","createdAt":$createdAt,"clientKey":"key-$id"}"""
 
     @Test
     fun `an incoming frame lands in the peer chat cache`() = runBlocking {
@@ -77,6 +103,7 @@ class StringTelephoneRepositoryRealtimeTest {
                 serverId = null,
                 clientKey = "k1",
                 fromMe = true,
+                sender = "alice",
                 content = "hi",
                 sentAtEpochMs = 1_000,
                 state = SendState.PENDING,
@@ -300,6 +327,150 @@ class StringTelephoneRepositoryRealtimeTest {
         assertEquals(5_000L, cache.history("bob").single().readAtEpochMs)
         collector.cancel()
         repo.stopRealtime()
+    }
+
+    @Test
+    fun `socket reconnect catches up pairwise and group history with unread and read state`() = runBlocking {
+        val cache = ChatCache()
+        val fake = FakeRealtimeStream()
+        val historyRequests = mutableListOf<String>()
+        val repo = repository(cache, fake) { request ->
+            when (request.url.encodedPath) {
+                "/v1/contacts" -> response("""{"contacts":[{"username":"bob","displayName":"Bob","presence":"offline"}]}""")
+                "/v1/groups" -> response("""[{"id":"group-1","name":"Group","creator":"bob","createdAt":1,"updatedAt":1,"members":[{"username":"alice","role":"MEMBER","joinedAt":1},{"username":"bob","role":"ADMIN","joinedAt":1}]}]""")
+                "/v1/conversations/bob/messages" -> {
+                    historyRequests += request.url.toString()
+                    response("""{"messages":[${messageJson("m1", "missed")},{"id":"m2","sender":"bob","recipient":"alice","content":"already read","createdAt":2,"clientKey":"key-m2","readAt":50}],"nextCursor":null}""")
+                }
+                "/v1/groups/group-1/messages" -> {
+                    historyRequests += request.url.toString()
+                    response("""{"messages":[${messageJson("gm1", "group missed")}],"nextCursor":null}""")
+                }
+                else -> error("unexpected ${request.method} ${request.url}")
+            }
+        }
+        repo.seedForPreviews(MeResult("alice", "Alice"), emptyList())
+        repo.startRealtime()
+
+        fake.emitConnection(1)
+        delay(200)
+        assertTrue(historyRequests.isEmpty(), "initial connect does not count old history as new unread")
+
+        fake.emitConnection(2)
+        awaitUntil {
+            cache.history("bob").size == 2 && cache.history("group-1").size == 1 &&
+                repo.unread.value == mapOf("bob" to 1, "group-1" to 1)
+        }
+        assertEquals(SendState.READ, cache.history("bob").single { it.serverId == "m2" }.state)
+        assertEquals(50L, cache.history("bob").single { it.serverId == "m2" }.readAtEpochMs)
+
+        fake.emitConnection(3)
+        awaitUntil { historyRequests.count { it.contains("/conversations/") } == 2 }
+        delay(200)
+        assertEquals(mapOf("bob" to 1, "group-1" to 1), repo.unread.value, "duplicate catch-up cannot double-count unread")
+    }
+
+    @Test
+    fun `failed optimistic delete restores the complete prior message`() = runBlocking {
+        val cache = ChatCache()
+        val fake = FakeRealtimeStream()
+        var deleteFinished = false
+        val repo = repository(cache, fake) { request ->
+            when {
+                request.method == "DELETE" -> {
+                    deleteFinished = true
+                    response("failed", code = 500)
+                }
+                request.method == "GET" -> response("""{"messages":[],"nextCursor":null}""")
+                else -> error("unexpected ${request.method} ${request.url}")
+            }
+        }
+        repo.seedForPreviews(MeResult("alice", "Alice"), emptyList())
+        val original = ChatMessage(
+            "m1", "k1", true, "alice", "original", 10, SendState.READ, readAtEpochMs = 20,
+            reactions = mapOf("bob" to "👍"), replyToId = "parent", editedAtEpochMs = 30,
+        )
+        cache.append("bob", original)
+
+        repo.deleteMessage("bob", original)
+        awaitUntil { deleteFinished }
+        delay(200)
+
+        assertEquals(original, cache.history("bob").single())
+    }
+
+    @Test
+    fun `failed optimistic group delete restores the complete prior message`() = runBlocking {
+        val cache = ChatCache()
+        val fake = FakeRealtimeStream()
+        var deleteFinished = false
+        val repo = repository(cache, fake) { request ->
+            when {
+                request.method == "DELETE" -> {
+                    deleteFinished = true
+                    response("failed", code = 500)
+                }
+                request.method == "GET" -> response("""{"messages":[],"nextCursor":null}""")
+                else -> error("unexpected ${request.method} ${request.url}")
+            }
+        }
+        repo.seedForPreviews(MeResult("alice", "Alice"), emptyList())
+        val original = ChatMessage(
+            "gm1", "gk1", true, "alice", "group original", 10, SendState.SENT,
+            reactions = mapOf("bob" to "❤️"), readCount = 2, readBy = setOf("bob", "carol"), groupId = "group-1",
+        )
+        cache.append("group-1", original)
+
+        repo.deleteGroupMessage("group-1", original)
+        awaitUntil { deleteFinished }
+        delay(200)
+
+        assertEquals(original, cache.history("group-1").single())
+    }
+
+    @Test
+    fun `pairwise history follows the cursor beyond fifty rows and searches the older page`() = runBlocking {
+        val cache = ChatCache()
+        val fake = FakeRealtimeStream()
+        val requests = mutableListOf<String>()
+        val repo = repository(cache, fake) { request ->
+            requests += request.url.toString()
+            when (request.url.queryParameter("cursor")) {
+                null -> response("""{"messages":[${(1..50).joinToString(",") { messageJson("m$it", createdAt = it.toLong()) }}],"nextCursor":"page-2"}""")
+                "page-2" -> response("""{"messages":[${messageJson("m51", "needle on page two", 51)}],"nextCursor":null}""")
+                else -> error("unexpected cursor in ${request.url}")
+            }
+        }
+        repo.seedForPreviews(MeResult("alice", "Alice"), emptyList())
+
+        repo.loadHistory("bob", "alice")
+        awaitUntil { cache.history("bob").size == 51 }
+
+        assertEquals(2, requests.size)
+        assertTrue(requests[1].contains("cursor=page-2"))
+        assertEquals(listOf("m51"), repo.search("bob", "needle").map { it.serverId })
+    }
+
+    @Test
+    fun `group history follows the cursor beyond fifty rows`() = runBlocking {
+        val cache = ChatCache()
+        val fake = FakeRealtimeStream()
+        val requests = mutableListOf<String>()
+        val repo = repository(cache, fake) { request ->
+            requests += request.url.toString()
+            when (request.url.queryParameter("cursor")) {
+                null -> response("""{"messages":[${(1..50).joinToString(",") { messageJson("g$it", createdAt = it.toLong()) }}],"nextCursor":"group-page-2"}""")
+                "group-page-2" -> response("""{"messages":[${messageJson("g51", createdAt = 51)}],"nextCursor":null}""")
+                else -> error("unexpected cursor in ${request.url}")
+            }
+        }
+        repo.seedForPreviews(MeResult("alice", "Alice"), emptyList())
+
+        repo.loadGroupHistory("group-1", "alice")
+        awaitUntil { cache.history("group-1").size == 51 }
+
+        assertEquals(2, requests.size)
+        assertTrue(requests[1].contains("cursor=group-page-2"))
     }
 
     private suspend fun awaitUntil(condition: () -> Boolean) = withTimeout(5_000) {

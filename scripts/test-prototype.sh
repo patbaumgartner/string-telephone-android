@@ -244,11 +244,11 @@ node scripts/test-read-receipts.mjs "http://127.0.0.1:$ST_API_HTTP_PORT" "$STATE
 echo "== G9: group calls bridge one active call per group (ADR-0014) =="
 node scripts/test-group-calls.mjs "http://127.0.0.1:$ST_API_HTTP_PORT" "$STATE_FILE"
 
-echo "== G9b: a SIP INVITE dials a confbridge through the static dialplan =="
-# The app's engine dials `conf-<bridgeId>` like any peer; the one static
-# pattern `_[c][o][n][f]-.` routes it into the Confbridge application, which answers
-# immediately — no callee registration needed (ADR-0014 rule 3).
-BRIDGE_ID="conf-proto-$$"
+echo "== G9b: current members dial confbridge; removed members are rejected =="
+# The app's engine dials `conf-<bridgeId>` like any peer. Dial the real
+# API-created call left active by test-group-calls.mjs: invented ids must not
+# bypass membership authorization (ADR-0014 rules 3 and 4).
+BRIDGE_ID="$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const state=JSON.parse(readFileSync(process.argv[1], "utf8")); process.stdout.write(state.groupCallProbe.bridgeId)' "$STATE_FILE")"
 CALLER_LOG="$(mktemp)"
 if ! node "$SIP_DIR/caller.cjs" 127.0.0.1 5060 alice "$SIP_PASSWORD" "$BRIDGE_ID" > "$CALLER_LOG" 2>&1; then
     echo "PROTOTYPE-FAIL: the bridge INVITE did not complete" >&2
@@ -260,6 +260,26 @@ grep -q "ANSWERED" "$CALLER_LOG" || { echo "PROTOTYPE-FAIL: Confbridge did not a
 grep -q "CALL-COMPLETE" "$CALLER_LOG" || { echo "PROTOTYPE-FAIL: bridge call never ended cleanly" >&2; cat "$CALLER_LOG" >&2; rm -f "$CALLER_LOG"; exit 1; }
 rm -f "$CALLER_LOG"
 echo "G9-BRIDGE-DIAL-COMPLETE"
+
+node --input-type=module - "$STATE_FILE" "http://127.0.0.1:$ST_API_HTTP_PORT" <<'JS'
+import { readFileSync } from 'node:fs';
+const [stateFile, base] = process.argv.slice(2);
+const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+const response = await fetch(`${base}/v1/groups/${state.groupCallProbe.groupId}/members/alice`, {
+  method: 'DELETE', headers: { Authorization: `Bearer ${state.bob.apiToken}` },
+});
+if (response.status !== 200) throw new Error(`member removal failed: ${response.status}`);
+console.log('GROUP-MEMBER-REMOVED');
+JS
+CALLER_LOG="$(mktemp)"
+if node "$SIP_DIR/caller.cjs" 127.0.0.1 5060 alice "$SIP_PASSWORD" "$BRIDGE_ID" > "$CALLER_LOG" 2>&1; then
+    echo "SECURITY-FAIL: removed member entered the bridge" >&2
+    rm -f "$CALLER_LOG"
+    exit 1
+fi
+grep -q "CALL-FAILED 403" "$CALLER_LOG" || { echo "SECURITY-FAIL: removed member was not rejected by membership" >&2; cat "$CALLER_LOG" >&2; rm -f "$CALLER_LOG"; exit 1; }
+rm -f "$CALLER_LOG"
+echo "G9-REMOVED-MEMBER-REJECTED"
 
 echo "== G10: group image and voice messages authorize by membership (ADR-0012) =="
 # Runs before G8 because revocation invalidates the provisioned API tokens.

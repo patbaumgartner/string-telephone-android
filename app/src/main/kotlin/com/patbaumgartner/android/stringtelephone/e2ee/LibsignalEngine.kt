@@ -353,6 +353,11 @@ class LibsignalEngine(
         changedIdentities.remove(peer)
     }
 
+    override fun clear() {
+        kv.clear()
+        changedIdentities.clear()
+    }
+
     private companion object {
         const val DEVICE_ID = 1
         const val KEY_NEXT_PREKEY = "e2ee.nextPreKeyId"

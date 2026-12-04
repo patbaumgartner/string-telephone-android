@@ -108,15 +108,18 @@ object AsteriskConfig {
             appendLine("exten => ${it.username},1,Dial(PJSIP/${it.username},${settings.ringSeconds})")
             appendLine("same => n,Hangup()")
         }
-        // Group calls (Phase 20, ADR-0014): one static generic pattern carries
-        // every bridge. The bridge id (`conf-<uuid>`, generated and validated
-        // by the API) is the dialed extension; membership is checked by the
-        // API, not the dialplan. Bridges live per call, created/destroyed over
-        // AMI. Pattern traps, verified live against Asterisk 22: `X` matches
-        // digits only, and bare letters are case-insensitive specials (`n` is
-        // `N` = 2-9), so a literal `conf` must be escaped character by
-        // character — `_conf-.` silently never matches.
-        appendLine("exten => _[c][o][n][f]-.,1,Confbridge(\${EXTEN})")
+        // Group calls (Phase 20, ADR-0014): the private API checks current
+        // group membership before every conference entrance. Empty/error
+        // responses fail closed, so a removed member cannot bypass the REST
+        // guard by dialling the bridge directly. Literal `conf` is escaped
+        // character by character because bare letters are pattern specials.
+        appendLine("exten => _[c][o][n][f]-.,1,Set(CURLOPT(httpheader)=X-StringTelephone-PBX-Key: \${ENV(ST_PBX_KEY)})")
+        appendLine("same => n,Set(CURLOPT(conntimeout)=3)")
+        appendLine("same => n,Set(CURLOPT(httptimeout)=3)")
+        appendLine("same => n,Set(CONFERENCE_ACCESS=\${CURL(http://api:8080/internal/pbx/conference-access?bridgeId=\${EXTEN}&username=\${CHANNEL(endpoint)})})")
+        appendLine("same => n,GotoIf($[\"\${CONFERENCE_ACCESS}\" = \"1\"]?authorized)")
+        appendLine("same => n,Hangup(21)")
+        appendLine("same => n(authorized),Confbridge(\${EXTEN})")
         appendLine("same => n,Hangup()")
     }
 }
