@@ -58,6 +58,12 @@ class RealtimeClient(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val events: SharedFlow<RealtimeEvent> = _events.asSharedFlow()
+    private val generation = java.util.concurrent.atomic.AtomicLong()
+    private val _connectionGenerations = MutableSharedFlow<Long>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val connectionGenerations: SharedFlow<Long> = _connectionGenerations.asSharedFlow()
 
     private var socket: WebSocket? = null
     private var reconnectJob: Job? = null
@@ -87,7 +93,9 @@ class RealtimeClient(
 
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (webSocket != socket) return
             attempts = 0
+            _connectionGenerations.tryEmit(generation.incrementAndGet())
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -95,11 +103,11 @@ class RealtimeClient(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            scheduleReconnect()
+            if (webSocket == socket) scheduleReconnect()
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            scheduleReconnect()
+            if (webSocket == socket) scheduleReconnect()
         }
     }
 

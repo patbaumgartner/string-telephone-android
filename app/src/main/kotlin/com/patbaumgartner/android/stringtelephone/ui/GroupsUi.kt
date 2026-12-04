@@ -668,7 +668,7 @@ internal fun GroupChatScreen(
             },
             onSend = { viewModel.sendGroupMessage(groupId, viewModel.chatInput) },
             recordingStateFlow = viewModel.voiceRecordingState,
-            onStartRecording = { viewModel.startVoiceRecording() },
+            onStartRecording = { viewModel.startGroupVoiceRecording(groupId) },
             onFinishRecording = { viewModel.finishGroupVoiceRecording(groupId) },
             onCancelRecording = { viewModel.cancelVoiceRecording() },
         )

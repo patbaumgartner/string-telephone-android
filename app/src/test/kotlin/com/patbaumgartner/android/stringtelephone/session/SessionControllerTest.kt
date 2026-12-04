@@ -41,6 +41,7 @@ class SessionControllerTest {
     private class FakeStream : RealtimeStream {
         val flow = MutableSharedFlow<RealtimeEvent>(replay = 16)
         override val events = flow
+        override val connectionGenerations = MutableSharedFlow<Long>()
         override fun connect() = Unit
         override fun disconnect() = Unit
     }

@@ -266,6 +266,63 @@ class ChatCacheTest {
     }
 
     @Test
+    fun `server id and sender prevent different authors sharing a client key from suppressing each other`() {
+        val cache = ChatCache()
+        cache.append("group-1", ChatMessage("m1", "shared-key", false, "alice", "from alice", 1, SendState.SENT))
+        cache.append("group-1", ChatMessage("m2", "shared-key", false, "bob", "from bob", 2, SendState.SENT))
+
+        assertEquals(listOf("m1", "m2"), cache.history("group-1").map { it.serverId })
+        assertEquals(listOf("from alice", "from bob"), cache.history("group-1").map { it.content })
+    }
+
+    @Test
+    fun `history reconciles every authoritative field without losing read state or quoted tombstone content`() {
+        val cache = ChatCache()
+        val original = ChatMessage(
+            serverId = "m1", clientKey = "k1", fromMe = false, sender = "bob", content = "quoted original",
+            sentAtEpochMs = 10, state = SendState.READ, readAtEpochMs = 99, type = "TEXT",
+            reactions = mapOf("alice" to "👍"), replyToId = "parent", readCount = 1, readBy = setOf("alice"),
+        )
+        cache.append("group-1", original)
+        cache.append(
+            "group-1",
+            original.copy(
+                content = "", state = SendState.SENT, readAtEpochMs = null, reactions = mapOf("carol" to "❤️"),
+                replyToId = "new-parent", deletedAtEpochMs = 500, deletedBy = "carol", editedAtEpochMs = 200,
+                readCount = 2, readBy = emptySet(),
+            ),
+        )
+
+        val merged = cache.history("group-1").single()
+        assertEquals("quoted original", merged.content, "tombstones keep local quote content")
+        assertEquals(500L, merged.deletedAtEpochMs)
+        assertEquals("carol", merged.deletedBy)
+        assertEquals(200L, merged.editedAtEpochMs)
+        assertEquals(mapOf("carol" to "❤️"), merged.reactions)
+        assertEquals("new-parent", merged.replyToId)
+        assertEquals(SendState.READ, merged.state)
+        assertEquals(99L, merged.readAtEpochMs)
+        assertEquals(2, merged.readCount)
+        assertEquals(setOf("alice"), merged.readBy)
+    }
+
+    @Test
+    fun `a new group reader increments an authoritative count even when history omitted reader identities`() {
+        val cache = ChatCache()
+        cache.append(
+            "group-1",
+            ChatMessage("m1", "k1", true, "alice", "hello", 1, SendState.SENT, readCount = 2),
+        )
+
+        cache.applyGroupRead("group-1", "carol", setOf("m1"), 500)
+        assertEquals(3, cache.history("group-1").single().readCount)
+        assertEquals(setOf("carol"), cache.history("group-1").single().readBy)
+
+        cache.applyGroupRead("group-1", "carol", setOf("m1"), 500)
+        assertEquals(3, cache.history("group-1").single().readCount)
+    }
+
+    @Test
     fun `voice fields round-trip through fromServer and the cache`() {
         val message = com.patbaumgartner.android.stringtelephone.network.MessageResult(
             "m1", "bob", "alice", "", 7, "kv", type = "VOICE", mediaId = "media1",

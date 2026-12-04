@@ -75,9 +75,10 @@ class RunningServer(extra: Map<String, String> = emptyMap(), val http: HttpClien
     val db: org.springframework.jdbc.core.simple.JdbcClient = context.getBean(org.springframework.jdbc.core.simple.JdbcClient::class.java)
     var csrf = ""
 
-    fun get(path: String, bearer: String? = null): HttpResponse<String> {
+    fun get(path: String, bearer: String? = null, headers: Map<String, String> = emptyMap()): HttpResponse<String> {
         val builder = HttpRequest.newBuilder(URI("$base$path")).timeout(Duration.ofSeconds(15))
         bearer?.let { builder.header("Authorization", "Bearer $it") }
+        headers.forEach(builder::header)
         return http.send(builder.build(), HttpResponse.BodyHandlers.ofString())
     }
 

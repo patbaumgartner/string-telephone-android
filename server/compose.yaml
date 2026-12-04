@@ -14,6 +14,7 @@ services:
       PJSIP_TLS_ENABLE: ${PJSIP_TLS_ENABLE:-auto}
       PBX_AMI_USERNAME: ${PBX_AMI_USERNAME:-stringtelephone}
       PBX_AMI_PASSWORD: ${PBX_AMI_PASSWORD:?Set PBX_AMI_PASSWORD in your environment or .env}
+      ST_PBX_KEY: ${PBX_AMI_PASSWORD:?Set PBX_AMI_PASSWORD in your environment or .env}
     volumes:
       # PEM certs (fullchain.pem + privkey.pem) for the TLS transport. Mount an
       # empty directory (the default) to keep TLS off.

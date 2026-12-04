@@ -40,6 +40,9 @@ sealed interface VoiceRecordingState {
         /** Live waveform bars sampled at [SAMPLE_INTERVAL_MS]; max [MAX_SAMPLES]. */
         val samples: List<Int>,
     ) : VoiceRecordingState
+
+    /** The ten-minute cap stopped the take; the composer keeps this visible until the next action. */
+    data object LimitReached : VoiceRecordingState
 }
 
 /**
@@ -72,7 +75,7 @@ interface VoiceRecorder {
      * Starts recording into a private temp file. Returns true on success,
      * false on any error (fail-closed: no partial recordings left on disk).
      */
-    fun start(): Boolean
+    fun start(onLimitReached: (VoiceRecording?) -> Unit = {}): Boolean
 
     /**
      * Stops and returns the finished recording, or null on failure. The temp
@@ -105,11 +108,12 @@ class MediaRecorderVoiceRecorder(
 
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
-    private var startedAtMs: Long = 0
+    private var startedAtMs: Long? = null
     private var samples = mutableListOf<Int>()
     private var samplerJob: Job? = null
+    private var limitCallback: (VoiceRecording?) -> Unit = {}
 
-    override fun start(): Boolean {
+    override fun start(onLimitReached: (VoiceRecording?) -> Unit): Boolean {
         if ((state.value as? VoiceRecordingState.Recording) != null) return false
         val opus = VoiceRecorder.supportsOpus()
         val file = File(outputDir, "voice-${clock()}.${if (opus) "ogg" else "m4a"}")
@@ -126,11 +130,18 @@ class MediaRecorderVoiceRecorder(
                     it.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 }
                 it.setOutputFile(file.absolutePath)
+                it.setMaxDuration(VoiceRecorder.MAX_DURATION_MS)
+                it.setOnInfoListener { _, what, _ ->
+                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                        scope.launch { finishAtLimit() }
+                    }
+                }
                 it.prepare()
                 it.start()
             }
             outputFile = file
             startedAtMs = clock()
+            limitCallback = onLimitReached
             samples.clear()
             _state.value = VoiceRecordingState.Recording(0L, emptyList())
             startSampling()
@@ -139,6 +150,7 @@ class MediaRecorderVoiceRecorder(
             recorder?.release()
             recorder = null
             file.delete()
+            limitCallback = {}
             _state.value = VoiceRecordingState.Idle
             false
         }
@@ -154,14 +166,26 @@ class MediaRecorderVoiceRecorder(
         }
     }
 
-    override fun finish(onFinished: (VoiceRecording?) -> Unit) {
+    override fun finish(onFinished: (VoiceRecording?) -> Unit) = finish(onFinished, atLimit = false)
+
+    private fun finishAtLimit() {
+        if (state.value !is VoiceRecordingState.Recording) return
+        finish(limitCallback, atLimit = true)
+    }
+
+    private fun finish(onFinished: (VoiceRecording?) -> Unit, atLimit: Boolean) {
         samplerJob?.cancel()
         samplerJob = null
         val file = outputFile
-        val elapsed = elapsedMs()
+        val rawElapsed = elapsedMs()
+        val elapsed = rawElapsed.coerceAtMost(VoiceRecorder.MAX_DURATION_MS.toLong())
+        val capped = atLimit || rawElapsed >= VoiceRecorder.MAX_DURATION_MS
         val currentSamples = samples.toList()
+        outputFile = null
+        startedAtMs = null
+        limitCallback = {}
         stopRecorderQuietly()
-        _state.value = VoiceRecordingState.Idle
+        _state.value = if (capped) VoiceRecordingState.LimitReached else VoiceRecordingState.Idle
         if (file == null || !file.exists() || elapsed < VoiceRecorder.MIN_DURATION_MS) {
             file?.delete()
             onFinished(null)
@@ -189,6 +213,8 @@ class MediaRecorderVoiceRecorder(
         stopRecorderQuietly()
         outputFile?.delete()
         outputFile = null
+        startedAtMs = null
+        limitCallback = {}
         _state.value = VoiceRecordingState.Idle
     }
 
@@ -199,7 +225,7 @@ class MediaRecorderVoiceRecorder(
     }
 
     private fun elapsedMs(): Long =
-        if (startedAtMs == 0L) 0 else (clock() - startedAtMs).coerceAtLeast(0)
+        startedAtMs?.let { (clock() - it).coerceAtLeast(0) } ?: 0
 
     /**
      * Samples the mic amplitude while a recording runs. Armed by [start] and
@@ -213,6 +239,10 @@ class MediaRecorderVoiceRecorder(
                 delay(VoiceRecorder.SAMPLE_INTERVAL_MS)
                 val current = state.value
                 if (current !is VoiceRecordingState.Recording) continue
+                if (elapsedMs() >= VoiceRecorder.MAX_DURATION_MS) {
+                    finishAtLimit()
+                    return@launch
+                }
                 val amplitude = recorder?.maxAmplitude ?: 0
                 val normalized = ((amplitude / 32767.0) * 100).toInt().coerceIn(0, 100)
                 if (samples.size < VoiceRecorder.MAX_SAMPLES) samples.add(normalized)

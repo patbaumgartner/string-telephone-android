@@ -138,6 +138,7 @@
     <string name="chat_deleted">Message deleted</string>
     <string name="cd_delete">Delete message</string>
     <string name="chat_voice_recording">Recording voice message</string>
+    <string name="chat_voice_limit_reached">10-minute recording limit reached</string>
     <string name="chat_voice_locked">Locked</string>
     <string name="chat_voice_play">Play voice message</string>
     <string name="chat_voice_pause">Pause voice message</string>
