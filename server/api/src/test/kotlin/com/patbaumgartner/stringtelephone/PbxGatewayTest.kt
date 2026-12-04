@@ -37,16 +37,28 @@ class PbxGatewayTest {
     }
 
     @Test
-    fun `dialplan gains one generic confbridge pattern independent of groups`() {
+    fun `dialplan authorizes current membership before generic confbridge entry`() {
         val account = PbxAccount("alice", sipDigest("alice", TEST_PASSPHRASE))
         val dialplan = AsteriskConfig.dialplan(listOf(account), PbxSettings())
-        // ADR-0014 rule 3: one static pattern; the bridge id is the extension.
-        assertContains(dialplan, "exten => _[c][o][n][f]-.,1,Confbridge(\${EXTEN})")
-        assertContains(dialplan, "same => n,Hangup()")
-        // Per-group PBX state does not exist: renaming nothing to do with groups
-        // leaves the pattern identical.
+        // One static pattern asks the API about this authenticated endpoint and
+        // bridge. Anything but an explicit allow fails closed before Confbridge.
+        assertContains(
+            dialplan,
+            "exten => _[c][o][n][f]-.,1,Set(CURLOPT(httpheader)=X-StringTelephone-PBX-Key: \${ENV(ST_PBX_KEY)})",
+        )
+        assertContains(dialplan, "same => n,Set(CURLOPT(conntimeout)=3)")
+        assertContains(dialplan, "same => n,Set(CURLOPT(httptimeout)=3)")
+        assertContains(
+            dialplan,
+            "same => n,Set(CONFERENCE_ACCESS=\${CURL(http://api:8080/internal/pbx/conference-access?bridgeId=\${EXTEN}&username=\${CHANNEL(endpoint)})})",
+        )
+        assertContains(dialplan, "same => n,GotoIf($[\"\${CONFERENCE_ACCESS}\" = \"1\"]?authorized)")
+        assertContains(dialplan, "same => n,Hangup(21)")
+        assertContains(dialplan, "same => n(authorized),Confbridge(\${EXTEN})")
+        assertFalse(dialplan.contains(".,1,Confbridge"))
+        // Per-group PBX state still does not exist.
         val other = AsteriskConfig.dialplan(emptyList(), PbxSettings())
-        assertContains(other, "exten => _[c][o][n][f]-.,1,Confbridge(\${EXTEN})")
+        assertContains(other, "same => n(authorized),Confbridge(\${EXTEN})")
     }
 
     @Test

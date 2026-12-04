@@ -154,7 +154,7 @@ check('VoiceRecorder — waveform sampled',           recorder.includes('maxAmpl
 // re-armed, so every recording after the first produced an empty waveform and
 // the server rejected it. It must be armed per recording, from start().
 const recorderStartBody = (() => {
-    const start = recorder.indexOf('override fun start(): Boolean');
+    const start = recorder.indexOf('override fun start(');
     return start < 0 ? '' : recorder.slice(start, recorder.indexOf('catch (', start));
 })();
 check('VoiceRecorder — start() arms the sampler',   recorderStartBody.includes('startSampling()'));
@@ -176,7 +176,7 @@ check('ChatScreen — leaving stops playback',        chatScreen.includes('stopV
 
 // ── App ViewModel / UI ───────────────────────────────────────────────────────
 
-check('AppViewModel — start/finish/cancel recording', vm.includes('fun startVoiceRecording()') && vm.includes('fun finishVoiceRecording(peer: String)') && vm.includes('fun cancelVoiceRecording()'));
+check('AppViewModel — start/finish/cancel recording', vm.includes('fun startVoiceRecording(peer: String)') && vm.includes('fun finishVoiceRecording(peer: String)') && vm.includes('fun cancelVoiceRecording()'));
 check('AppViewModel — play/pause/seek/speed',         vm.includes('fun playVoiceMessage(') && vm.includes('fun pauseVoicePlayback()') && vm.includes('fun seekVoicePlayback(') && vm.includes('fun cycleVoicePlaybackSpeed()'));
 check('ChatScreen — VOICE bubble branch',             chatScreen.includes('message.type == "VOICE" && message.mediaId != null'));
 check('ChatScreen — voice waveform rendered',         chatScreen.includes('private fun VoiceWaveform('));

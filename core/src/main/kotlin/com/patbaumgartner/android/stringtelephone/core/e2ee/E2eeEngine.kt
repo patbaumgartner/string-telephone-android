@@ -74,6 +74,9 @@ interface E2eeEngine {
 
     /** Clears the identity-change warning for [peer] after the user compared safety numbers. */
     fun clearIdentityChange(peer: String)
+
+    /** Wipes this install's identity, prekeys and every peer ratchet on logout/local-data clear. */
+    fun clear()
 }
 
 /**

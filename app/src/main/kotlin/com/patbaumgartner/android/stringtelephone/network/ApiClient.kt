@@ -784,11 +784,11 @@ class CompanionApiClient(
     }
 
     /** Records the leave; the server destroys the bridge on the last leave. */
-    fun leaveGroupCall(groupId: String, bridgeId: String) = request {
+    fun leaveGroupCall(groupId: String, bridgeId: String, authToken: String? = null) = request {
         val response = http.newCall(
             Request.Builder()
                 .url("$baseUrl/v1/groups/$groupId/calls/$bridgeId/leave")
-                .header("Authorization", "Bearer ${tokenProvider()}")
+                .header("Authorization", "Bearer ${authToken ?: tokenProvider()}")
                 .post("{}".toRequestBody(jsonMedia))
                 .build(),
         ).execute()

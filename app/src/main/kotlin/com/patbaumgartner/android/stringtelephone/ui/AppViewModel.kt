@@ -205,8 +205,9 @@ class AppViewModel(
      */
     var activeGroupCall by mutableStateOf<GroupCallDto?>(null)
         private set
+    private var joinedGroupCallBridge: String? = null
 
-    /** Joins a running call: dial the bridge, then record the join. */
+    /** Joins a running call: dial the bridge, then record the join only once connected. */
     fun joinGroupCall(invite: RealtimeEvent.GroupCallInvite) {
         if (engine.state.value.state in ONGOING_CALL_STATES) return
         session.onGroupCallAnswered()
@@ -219,9 +220,9 @@ class AppViewModel(
         )
         // Navigate first, like startCall: a failing dial must find the screen.
         _screen.value = AppScreen.Call(invite.bridgeId, incoming = false)
+        joinedGroupCallBridge = null
         engine.call(remoteUser = invite.bridgeId, withVideo = invite.withVideo)
         if (callFailure == null && engine.state.value.state == CallState.OUTGOING) startCallService(invite.bridgeId)
-        repository.joinGroupCall(invite.groupId, invite.bridgeId)
     }
 
     /** Starts (or joins-in-place) the group's call from the group chat screen. */
@@ -230,6 +231,7 @@ class AppViewModel(
         repository.startGroupCall(groupId, withVideo) { call ->
             if (call == null) return@startGroupCall
             activeGroupCall = call
+            joinedGroupCallBridge = null
             _screen.value = AppScreen.Call(call.bridgeId, incoming = false)
             engine.call(remoteUser = call.bridgeId, withVideo = withVideo)
             if (callFailure == null && engine.state.value.state == CallState.OUTGOING) startCallService(call.bridgeId)
@@ -240,7 +242,21 @@ class AppViewModel(
     fun onGroupCallState(event: RealtimeEvent.GroupCallState) {
         val active = activeGroupCall ?: return
         if (event.bridgeId != active.bridgeId) return
-        if (event.state == "ended") activeGroupCall = null
+        if (event.state == "ended") leaveActiveGroupCall()
+    }
+
+    private fun joinConnectedGroupCall(remoteUser: String) {
+        val active = activeGroupCall ?: return
+        if (active.bridgeId != remoteUser || joinedGroupCallBridge == remoteUser) return
+        joinedGroupCallBridge = remoteUser
+        repository.joinGroupCall(active.groupId, active.bridgeId)
+    }
+
+    private fun leaveActiveGroupCall() {
+        val active = activeGroupCall ?: return
+        activeGroupCall = null
+        joinedGroupCallBridge = null
+        repository.leaveGroupCall(active.groupId, active.bridgeId, container.credentialStore.apiToken())
     }
 
     /** The banner observes the ring; the session keeps the notification. */
@@ -300,6 +316,7 @@ class AppViewModel(
                 clearCallFailure()
                 _screen.value = AppScreen.Call(event.remoteUser, incoming = true)
             }
+            is CallEvent.CallConnected -> joinConnectedGroupCall(event.remoteUser)
             is CallEvent.CallFailed -> {
                 pendingAnswer = false
                 val screen = _screen.value
@@ -308,12 +325,12 @@ class AppViewModel(
                 } else if (screen is AppScreen.Call) {
                     _screen.value = AppScreen.Contacts
                 }
-                activeGroupCall = null
+                leaveActiveGroupCall()
             }
             is CallEvent.CallEnded -> {
                 pendingAnswer = false
                 clearCallFailure()
-                activeGroupCall = null
+                leaveActiveGroupCall()
                 if (_screen.value is AppScreen.Call) _screen.value = AppScreen.Contacts
             }
             else -> Unit
@@ -646,8 +663,14 @@ class AppViewModel(
     val voicePlaybackSpeed: StateFlow<PlaybackSpeed>
         get() = voicePlayer.currentSpeed
 
-    /** Starts recording; the composer draws [voiceRecordingState] while a take runs. */
-    fun startVoiceRecording(): Boolean = voiceRecorder.start()
+    /** Starts recording; hitting the cap finishes and sends through the same path as the send button. */
+    fun startVoiceRecording(peer: String): Boolean = voiceRecorder.start { recording ->
+        handleFinishedRecording(recording, peer = peer, groupId = null)
+    }
+
+    fun startGroupVoiceRecording(groupId: String): Boolean = voiceRecorder.start { recording ->
+        handleFinishedRecording(recording, peer = null, groupId = groupId)
+    }
 
     /**
      * Finishes the held recording and sends it as a VOICE message. The reply
@@ -656,24 +679,7 @@ class AppViewModel(
      * recording, the same way a failed image upload is discarded.
      */
     fun finishVoiceRecording(peer: String) {
-        val replyToId = _replyingTo.value?.serverId
-        _replyingTo.value = null
-        voiceRecorder.finish { recording ->
-            if (recording == null) return@finish
-            viewModelScope.launch {
-                withContext(Dispatchers.Main) {
-                    repository.sendVoiceRecording(
-                        peer,
-                        recording.bytes,
-                        recording.contentType,
-                        recording.fileName,
-                        recording.durationMs,
-                        recording.waveform,
-                        replyToId,
-                    ) { }
-                }
-            }
-        }
+        voiceRecorder.finish { recording -> handleFinishedRecording(recording, peer = peer, groupId = null) }
     }
 
     /** Aborts the in-progress recording (cancel gesture); safe when idle. */
@@ -817,20 +823,24 @@ class AppViewModel(
      * (Phase 21): the group twin of [finishVoiceRecording].
      */
     fun finishGroupVoiceRecording(groupId: String) {
+        voiceRecorder.finish { recording -> handleFinishedRecording(recording, peer = null, groupId = groupId) }
+    }
+
+    private fun handleFinishedRecording(recording: VoiceRecording?, peer: String?, groupId: String?) {
         val replyToId = _replyingTo.value?.serverId
         _replyingTo.value = null
-        voiceRecorder.finish { recording ->
-            if (recording == null) return@finish
-            viewModelScope.launch {
-                withContext(Dispatchers.Main) {
+        if (recording == null) return
+        viewModelScope.launch {
+            withContext(Dispatchers.Main) {
+                if (peer != null) {
+                    repository.sendVoiceRecording(
+                        peer, recording.bytes, recording.contentType, recording.fileName,
+                        recording.durationMs, recording.waveform, replyToId,
+                    ) { }
+                } else if (groupId != null) {
                     repository.sendGroupVoiceRecording(
-                        groupId,
-                        recording.bytes,
-                        recording.contentType,
-                        recording.fileName,
-                        recording.durationMs,
-                        recording.waveform,
-                        replyToId,
+                        groupId, recording.bytes, recording.contentType, recording.fileName,
+                        recording.durationMs, recording.waveform, replyToId,
                     ) { }
                 }
             }
@@ -950,7 +960,7 @@ class AppViewModel(
         if (_callState.value.state == CallState.RINGING) session.onCallDeclined()
         // A group call's SIP leg hangs up like any call; the leave record
         // tells the server so the bridge can end on the last member.
-        activeGroupCall?.let { repository.leaveGroupCall(it.groupId, it.bridgeId) }
+        leaveActiveGroupCall()
         engine.hangUp()
     }
 
@@ -967,6 +977,7 @@ class AppViewModel(
     }
 
     fun logout() {
+        leaveActiveGroupCall()
         session.signOut()
         serverUrlInput = ""
         usernameInput = ""

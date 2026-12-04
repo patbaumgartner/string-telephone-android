@@ -24,7 +24,7 @@
  * API tokens of the provisioned users (alice, bob).
  */
 import assert from "node:assert/strict";
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const [base, stateFile] = process.argv.slice(2);
 if (!base || !stateFile) {
@@ -100,6 +100,9 @@ const again = await api(state.bob.apiToken, `/v1/groups/${groupId}/calls`, {
 assert.equal(again.status, 201, `second call start failed: ${again.status} ${JSON.stringify(again.body)}`);
 const secondBridge = again.body.bridgeId;
 assert.notEqual(secondBridge, bridgeId, 'a new call must get a new bridge');
-await api(state.bob.apiToken, `/v1/groups/${groupId}/calls/${secondBridge}/leave`, { method: 'POST', body: '{}' });
+// The following SIP probe must dial a real API-created call, not an invented
+// bridge. Its shell stage removes Alice afterwards to prove revoked SIP access.
+state.groupCallProbe = { bridgeId: secondBridge, groupId };
+writeFileSync(stateFile, JSON.stringify(state), { mode: 0o600 });
 
 console.log('GROUP-CALL-LIFECYCLE-OK');

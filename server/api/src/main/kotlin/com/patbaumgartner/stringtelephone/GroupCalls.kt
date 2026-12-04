@@ -17,6 +17,7 @@ data class GroupCallRecord(
     val withVideo: Boolean,
     val startedAt: Long,
     val endedAt: Long?,
+    val endRequestedAt: Long?,
 )
 
 data class GroupCallParticipantRecord(
@@ -31,7 +32,7 @@ class GroupCalls(private val db: JdbcClient) {
     companion object {
         const val BRIDGE_PREFIX = "conf-"
 
-        private const val CALL_COLUMNS = "bridge_id, group_id, starter, with_video, started_at, ended_at"
+        private const val CALL_COLUMNS = "bridge_id, group_id, starter, with_video, started_at, ended_at, end_requested_at"
         private const val PARTICIPANT_COLUMNS = "bridge_id, username, joined_at, left_at"
     }
 
@@ -42,6 +43,7 @@ class GroupCalls(private val db: JdbcClient) {
         rs.getBoolean("with_video"),
         rs.getLong("started_at"),
         rs.getLong("ended_at").let { if (rs.wasNull()) null else it },
+        rs.getLong("end_requested_at").let { if (rs.wasNull()) null else it },
     )
 
     private fun participantFromRow(rs: java.sql.ResultSet) = GroupCallParticipantRecord(
@@ -62,6 +64,10 @@ class GroupCalls(private val db: JdbcClient) {
     fun activeForGroup(groupId: String): GroupCallRecord? =
         db.sql("SELECT $CALL_COLUMNS FROM group_calls WHERE group_id = :id AND ended_at IS NULL")
             .param("id", groupId).query { rs, _ -> callFromRow(rs) }.optional().orElse(null)
+
+    fun active(): List<GroupCallRecord> =
+        db.sql("SELECT $CALL_COLUMNS FROM group_calls WHERE ended_at IS NULL")
+            .query { rs, _ -> callFromRow(rs) }.list()
 
     fun participants(bridgeId: String): List<GroupCallParticipantRecord> =
         db.sql("SELECT $PARTICIPANT_COLUMNS FROM group_call_participants WHERE bridge_id = :id AND left_at IS NULL ORDER BY joined_at")
@@ -105,9 +111,15 @@ class GroupCalls(private val db: JdbcClient) {
         return participants(bridgeId).map { it.username }
     }
 
+    /** Records the pending destroy before touching the PBX so recovery survives an API restart. */
+    fun requestEnd(bridgeId: String, now: Long) {
+        db.sql("UPDATE group_calls SET end_requested_at = COALESCE(end_requested_at, :requestedAt) WHERE bridge_id = :id AND ended_at IS NULL")
+            .param("requestedAt", now).param("id", bridgeId).update()
+    }
+
     /** Marks the call over and stamps every stale participant as left. */
     fun end(bridgeId: String, now: Long) {
-        db.sql("UPDATE group_calls SET ended_at = :endedAt WHERE bridge_id = :id AND ended_at IS NULL")
+        db.sql("UPDATE group_calls SET ended_at = :endedAt, end_requested_at = NULL WHERE bridge_id = :id AND ended_at IS NULL")
             .param("endedAt", now).param("id", bridgeId).update()
         db.sql(
             "UPDATE group_call_participants SET left_at = :leftAt WHERE bridge_id = :id AND left_at IS NULL",

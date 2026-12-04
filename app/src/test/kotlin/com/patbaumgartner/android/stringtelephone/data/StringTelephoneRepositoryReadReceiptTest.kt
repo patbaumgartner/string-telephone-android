@@ -59,6 +59,7 @@ class StringTelephoneRepositoryReadReceiptTest {
     private class FakeRealtimeStream : RealtimeStream {
         private val flow = MutableSharedFlow<RealtimeEvent>(replay = 16)
         override val events: SharedFlow<RealtimeEvent> = flow
+        override val connectionGenerations = MutableSharedFlow<Long>()
         override fun connect() = Unit
         override fun disconnect() = Unit
         suspend fun emit(event: RealtimeEvent) = flow.emit(event)
