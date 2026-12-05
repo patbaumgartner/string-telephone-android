@@ -4,6 +4,7 @@ import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.HttpStatus
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.support.TransactionTemplate
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Group-call lifecycle (Phase 20, ADR-0014): one confbridge bridge per call,
@@ -31,6 +32,9 @@ class GroupCallService(
     private val users: Users,
 ) {
     private val log = org.slf4j.LoggerFactory.getLogger(GroupCallService::class.java)
+    // Bounded lock striping orders each bridge's REST/PBX lifecycle without a
+    // permanently growing per-call lock map. Collisions only serialize briefly.
+    private val bridgeLocks = Array(256) { ReentrantLock() }
 
     /**
      * Starts a group call: opens the bridge on the PBX first (explicit 503 on
@@ -67,9 +71,12 @@ class GroupCallService(
      * PBX join is the INVITE the app already dialled (`conf-<id>`), so the
      * API only records the participant and reports the call state.
      */
-    fun join(groupId: String, bridgeId: String, member: String): GroupCallRecord {
+    fun join(groupId: String, bridgeId: String, member: String): GroupCallRecord = withBridgeLock(bridgeId) {
         val group = memberGroup(member, groupId)
         val call = existingCall(groupId, bridgeId)
+        if (call.endedAt != null || call.endRequestedAt != null) {
+            throw ApiFailure(HttpStatus.CONFLICT, "call is ending or has ended")
+        }
         calls.join(bridgeId, member, System.currentTimeMillis())
         // State goes to every group member, not only the bridge: the members
         // who still ring are exactly the ones that must stop ringing.
@@ -78,19 +85,35 @@ class GroupCallService(
             state = "joined", by = member,
             members = group.memberNames(),
         )
-        return call
+        call
     }
 
     /**
      * Leaves a call. When the last participant is gone the bridge is
      * destroyed and the call row ended, so nothing leaks (ADR-0014 rule 2).
      */
-    fun leave(groupId: String, bridgeId: String, member: String) {
+    fun leave(groupId: String, bridgeId: String, member: String) = withBridgeLock(bridgeId) {
         val group = memberGroup(member, groupId)
         existingCall(groupId, bridgeId)
         val now = System.currentTimeMillis()
         val remaining = calls.leave(bridgeId, member, now)
-        if (remaining.isEmpty()) end(groupId, bridgeId, reason = "last-member-left", by = member)
+        if (remaining.isNotEmpty()) {
+            hub.broadcastGroupCallState(groupId, bridgeId, "left", member, group.memberNames())
+            return@withBridgeLock
+        }
+
+        // A best-effort REST join may have failed while the member's SIP leg
+        // succeeded. Never kick that live member merely because their database
+        // row is missing; reconcile authorized PBX participants before ending.
+        val call = calls.find(bridgeId) ?: return@withBridgeLock
+        val actual = runCatching { accounts.withReconcileLock { pbx.conferenceMembers(bridgeId) } }
+            .getOrElse {
+                log.warn("Bridge {} participants could not be checked after {} left: {}", bridgeId, member, it.message)
+                hub.broadcastGroupCallState(groupId, bridgeId, "left", member, group.memberNames())
+                return@withBridgeLock
+            }
+        val stillPresent = reconcileParticipants(call, actual - member, now)
+        if (stillPresent.isEmpty()) end(groupId, bridgeId, reason = "last-member-left", by = member)
         else hub.broadcastGroupCallState(groupId, bridgeId, "left", member, group.memberNames())
     }
 
@@ -99,7 +122,7 @@ class GroupCallService(
      * keeps the call visibly pending and the retry loop reclaims it), then
      * closes the row, then tells the group.
      */
-    fun end(groupId: String, bridgeId: String, reason: String, by: String) {
+    private fun end(groupId: String, bridgeId: String, reason: String, by: String) {
         calls.requestEnd(bridgeId, System.currentTimeMillis())
         accounts.withReconcileLock { pbx.destroyConference(bridgeId) }
         calls.end(bridgeId, System.currentTimeMillis())
@@ -112,35 +135,65 @@ class GroupCallService(
     @org.springframework.scheduling.annotation.Scheduled(initialDelay = 15_000, fixedDelay = 15_000)
     fun reconcile() {
         val now = System.currentTimeMillis()
-        calls.active().forEach { call ->
-            if (call.endRequestedAt != null) {
-                runCatching { end(call.groupId, call.bridgeId, "last-member-left", call.starter) }
-                    .onFailure { log.warn("Bridge {} destroy is still pending: {}", call.bridgeId, it.message) }
-                return@forEach
-            }
-            if (now - call.startedAt < START_GRACE_MS) return@forEach
-            val actual = runCatching { accounts.withReconcileLock { pbx.conferenceMembers(call.bridgeId) } }
-                .getOrElse { return@forEach }
-            if (actual.isEmpty()) {
-                runCatching { end(call.groupId, call.bridgeId, "no-pbx-participants", "reconciler") }
-                    .onFailure { log.warn("Empty bridge {} could not be reclaimed: {}", call.bridgeId, it.message) }
-            } else {
-                val stale = calls.participants(call.bridgeId).map { it.username } - actual.toSet()
-                stale.forEach { username -> calls.leave(call.bridgeId, username, now) }
+        calls.active().forEach { snapshot ->
+            withBridgeLock(snapshot.bridgeId) {
+                // The active list is only a snapshot; re-read after ordering
+                // against joins and leaves for this bridge.
+                val call = calls.find(snapshot.bridgeId) ?: return@withBridgeLock
+                if (call.endedAt != null) return@withBridgeLock
+                if (call.endRequestedAt != null) {
+                    runCatching { end(call.groupId, call.bridgeId, "last-member-left", call.starter) }
+                        .onFailure { log.warn("Bridge {} destroy is still pending: {}", call.bridgeId, it.message) }
+                } else if (now - call.startedAt >= START_GRACE_MS) {
+                    val actual = runCatching { accounts.withReconcileLock { pbx.conferenceMembers(call.bridgeId) } }
+                        .getOrElse { return@withBridgeLock }
+                    val remaining = reconcileParticipants(call, actual, now)
+                    if (remaining.isEmpty()) {
+                        val reason = if (actual.isEmpty()) "no-pbx-participants" else "no-authorized-pbx-participants"
+                        runCatching { end(call.groupId, call.bridgeId, reason, "reconciler") }
+                            .onFailure { log.warn("Empty bridge {} could not be reclaimed: {}", call.bridgeId, it.message) }
+                    }
+                }
             }
         }
+    }
+
+    /** Removes stale rows and restores only never-recorded authorized live legs whose REST join was missed. */
+    private fun reconcileParticipants(call: GroupCallRecord, actual: List<String>, now: Long): List<String> {
+        val actualNames = actual.toSet()
+        val recorded = calls.participants(call.bridgeId).map { it.username }.toSet()
+        (recorded - actualNames).forEach { username -> calls.leave(call.bridgeId, username, now) }
+        val history = calls.participantHistory(call.bridgeId)
+        val missing = actualNames.filter { username ->
+            // An existing left_at row is an explicit departure, not a missed
+            // join. Its old SIP leg must never clear that departure.
+            username !in history && conferenceAccess(call.bridgeId, username)
+        }
+        missing.forEach { username -> calls.join(call.bridgeId, username, now) }
+        return calls.participants(call.bridgeId).map { it.username }
     }
 
     /** Authorizes the actual SIP entrance against live membership, not a REST join record. */
     fun conferenceAccess(bridgeId: String, username: String): Boolean {
         val call = calls.find(bridgeId) ?: return false
-        return call.endedAt == null && users.find(username)?.active == true && groups.isMember(call.groupId, username)
+        return call.endedAt == null && call.endRequestedAt == null &&
+            users.find(username)?.active == true && groups.isMember(call.groupId, username)
     }
 
     /** The group's active call for the "call in progress" UI hint; membership-checked. */
     fun activeCall(groupId: String, member: String): GroupCallRecord? {
         memberGroup(member, groupId)
         return calls.activeForGroup(groupId)
+    }
+
+    private fun <T> withBridgeLock(bridgeId: String, action: () -> T): T {
+        val lock = bridgeLocks[(bridgeId.hashCode() and Int.MAX_VALUE) % bridgeLocks.size]
+        lock.lock()
+        return try {
+            action()
+        } finally {
+            lock.unlock()
+        }
     }
 
     private fun memberGroup(member: String, groupId: String): GroupWithMembers {
