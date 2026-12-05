@@ -1,6 +1,7 @@
 -- Repair the pre-V19 concurrent-start race before V19 adds its unique index.
--- This version sorts before V19 for legacy installations. Installations that
--- already applied V19 skip this out-of-order repair and keep V19's checksum.
+-- This version sorts before V19 for legacy installations. With Flyway's
+-- out-of-order setting it is a no-op on existing V19 installations; V19's
+-- applied script and checksum remain unchanged.
 WITH ranked AS (
     SELECT bridge_id,
            ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY started_at, bridge_id) AS position

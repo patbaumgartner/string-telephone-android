@@ -91,8 +91,10 @@ the existing REST and WebSocket channels.
   the receipt still says "unread", and merging it must not undo a tick the
   user already sees.
 - The client merges on explicit rules, not on the ordinal of the state enum:
-  a read state never loses to a later page, and a failure never loses to a
-  success.
+  a read state never loses to a later page, and local or realtime duplicates
+  never turn a failure into a success. The narrow exception is authoritative
+  history carrying a server id, which may resolve a false local `FAILED` to
+  the server's durable `SENT` or `READ` state.
 
 ## Consequences
 

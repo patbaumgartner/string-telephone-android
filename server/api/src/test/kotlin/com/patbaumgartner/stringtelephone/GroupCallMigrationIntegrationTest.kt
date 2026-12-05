@@ -4,6 +4,7 @@ import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.flywaydb.core.Flyway
 import org.springframework.jdbc.core.simple.JdbcClient
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -50,6 +51,74 @@ class GroupCallMigrationIntegrationTest {
             dataSource.close()
         }
     }
+
+    @Test
+    fun `V18_1 applies safely out of order to an existing V19 database`() {
+        val properties = TestPostgres.springArgs()
+        val dataSource = HikariDataSource(
+            HikariConfig().apply {
+                jdbcUrl = properties.getValue("spring.datasource.url")
+                username = properties.getValue("spring.datasource.username")
+                password = properties.getValue("spring.datasource.password")
+                maximumPoolSize = 4
+            },
+        )
+        val v19FileName = "V19__group_call_reconciliation.sql"
+        val legacyV19Directory = Files.createTempDirectory("string-telephone-v19")
+        val v19Script = legacyV19Directory.resolve(v19FileName)
+        try {
+            Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").target("18").load().migrate()
+            // Flyway 12 cannot ignore one version by pattern. Apply the original
+            // V19 script alone to construct the legacy state with its real checksum.
+            requireNotNull(javaClass.getResourceAsStream("/db/migration/$v19FileName")).use { input ->
+                Files.copy(input, v19Script)
+            }
+            Flyway.configure()
+                .dataSource(dataSource)
+                .locations("filesystem:$legacyV19Directory")
+                .ignoreMigrationPatterns("versioned:missing")
+                .load()
+                .migrate()
+            val db = JdbcClient.create(dataSource)
+            val historyBefore = migrationHistory(db)
+            assertEquals("19", historyBefore.last().version)
+            assertTrue(historyBefore.none { it.version == "18.1" })
+
+            val flyway = Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").outOfOrder(true).load()
+            val migrateResult = flyway.migrate()
+            val validateResult = flyway.validateWithResult()
+
+            assertEquals(1, migrateResult.migrationsExecuted)
+            assertTrue(validateResult.validationSuccessful)
+            val historyAfter = migrationHistory(db)
+            assertEquals(historyBefore, historyAfter.filterNot { it.version == "18.1" })
+            assertEquals(1, historyAfter.count { it.version == "18.1" && it.success })
+        } finally {
+            Files.deleteIfExists(v19Script)
+            Files.deleteIfExists(legacyV19Directory)
+            dataSource.close()
+        }
+    }
+
+    private fun migrationHistory(db: JdbcClient): List<MigrationHistoryRow> =
+        db.sql(
+            "SELECT installed_rank, version, checksum, success " +
+                "FROM flyway_schema_history ORDER BY installed_rank",
+        ).query { resultSet, _ ->
+            MigrationHistoryRow(
+                installedRank = resultSet.getInt("installed_rank"),
+                version = resultSet.getString("version"),
+                checksum = resultSet.getInt("checksum").takeUnless { resultSet.wasNull() },
+                success = resultSet.getBoolean("success"),
+            )
+        }.list()
+
+    private data class MigrationHistoryRow(
+        val installedRank: Int,
+        val version: String?,
+        val checksum: Int?,
+        val success: Boolean,
+    )
 
     private fun insertCall(db: JdbcClient, bridgeId: String, startedAt: Long) {
         db.sql(

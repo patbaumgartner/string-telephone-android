@@ -73,6 +73,11 @@ class GroupCalls(private val db: JdbcClient) {
         db.sql("SELECT $PARTICIPANT_COLUMNS FROM group_call_participants WHERE bridge_id = :id AND left_at IS NULL ORDER BY joined_at")
             .param("id", bridgeId).query { rs, _ -> participantFromRow(rs) }.list()
 
+    /** Every username with a join row, including explicit departures that must not be revived from a stale SIP leg. */
+    fun participantHistory(bridgeId: String): Set<String> =
+        db.sql("SELECT username FROM group_call_participants WHERE bridge_id = :id")
+            .param("id", bridgeId).query { rs, _ -> rs.getString("username") }.list().toSet()
+
     /**
      * Opens a call row for a freshly created bridge. Called only after the
      * PBX confirmed the bridge exists; a failure between the two is reclaimed
