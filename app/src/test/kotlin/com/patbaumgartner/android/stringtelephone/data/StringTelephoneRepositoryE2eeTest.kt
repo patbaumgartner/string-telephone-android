@@ -41,15 +41,18 @@ class StringTelephoneRepositoryE2eeTest {
         private val sessions = mutableSetOf<String>()
         private val changed = mutableSetOf<String>()
         private val processCounts = mutableMapOf<String, Int>()
+        private val savedIdentities = mutableMapOf<String, String>()
         var clearCount = 0
             private set
 
         fun processCount(peer: String): Int = processCounts[peer] ?: 0
+        fun savedIdentity(peer: String): String? = savedIdentities[peer]
 
         override fun clear() {
             clearCount += 1
             sessions.clear()
             changed.clear()
+            savedIdentities.clear()
         }
 
         fun setChanged(peer: String, changed: Boolean) {
@@ -64,6 +67,7 @@ class StringTelephoneRepositoryE2eeTest {
             // throw UntrustedIdentityException until the new key is accepted.
             if (peer in changed) return kotlin.Result.failure(IllegalStateException("untrusted identity for $peer"))
             sessions += peer
+            savedIdentities[peer] = bundle.identityKey
             processCounts[peer] = (processCounts[peer] ?: 0) + 1
             return kotlin.Result.success(Unit)
         }
@@ -72,7 +76,10 @@ class StringTelephoneRepositoryE2eeTest {
         override fun decrypt(peer: String, envelope: String): String? =
             if (envelope.startsWith("2:ok:")) envelope.substringAfter("2:ok:") else null
         override fun isIdentityTrusted(peer: String, identityKeyBase64: String) = !changed.contains(peer)
-        override fun trustIdentity(peer: String, identityKeyBase64: String) { changed.remove(peer) }
+        override fun trustIdentity(peer: String, identityKeyBase64: String) {
+            savedIdentities[peer] = identityKeyBase64
+            changed.remove(peer)
+        }
         override fun safetyNumber(peer: String): String? =
             "12345 67890 12345 67890 12345 67890 12345 67890 12345 67890"
         override fun identityChanged(peer: String): Boolean = changed.contains(peer)
@@ -140,7 +147,7 @@ class StringTelephoneRepositoryE2eeTest {
                 request.url.toString() == "https://phone.example.com/v1/keys/bob/one-time" -> ok(
                     """{"id":4,"publicKey":"otk-4"}""")
                 request.url.toString() == "https://phone.example.com/v1/keys/me" -> ok(
-                    """{"registrationId":7,"identityKey":"identity-alice","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                    """{"registrationId":7,"identityKey":"fake-identity-base64","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
                 request.url.toString().contains("/v1/conversations/bob/messages") && request.method == "POST" -> {
                     bodies.add(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
                     ok(
@@ -163,6 +170,7 @@ class StringTelephoneRepositoryE2eeTest {
         assertEquals(SendState.SENT, stored.state)
         // Encrypt happened for both participants; envelopes present for both.
         assertTrue(engine.hasSession("bob") && engine.hasSession("alice"))
+        assertEquals("fake-identity-base64", engine.savedIdentity("alice"))
         assertEquals(1, bodies.size)
         val body = bodies.single()
         // `content` defaults to "" so the serializer omits it entirely when
@@ -171,6 +179,40 @@ class StringTelephoneRepositoryE2eeTest {
         assertTrue(body.contains("\"bob\":\"2:ok:hello\"") && body.contains("\"alice\":\"2:ok:hello\""), "envelopes for both participants: $body")
         assertTrue(engine.decrypt("bob", "2:ok:hello") == "hello")
         repo.stopRealtime()
+    }
+
+    @Test
+    fun `stale self bundle cannot create a session or save the old identity`() = runBlocking {
+        val cache = ChatCache()
+        val engine = FakeE2eeEngine()
+        val stream = FakeRealtimeStream()
+        var posted = false
+        var sendResult: Boolean? = null
+        val repo = repository(cache, engine, stream) { request ->
+            when {
+                request.url.encodedPath == "/v1/keys/bob" -> ok(
+                    """{"username":"bob","registrationId":7,"identityKey":"identity-bob","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                request.url.encodedPath == "/v1/keys/bob/one-time" -> ok("""{"id":4,"publicKey":"otk-4"}""")
+                request.url.encodedPath == "/v1/keys/me" -> ok(
+                    """{"registrationId":7,"identityKey":"old-install-identity","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                request.url.encodedPath.endsWith("/messages") && request.method == "POST" -> {
+                    posted = true
+                    ok("""{"id":"srv-1","sender":"alice","recipient":"bob","content":"","createdAt":1,"clientKey":"k1"}""", code = 201)
+                }
+                else -> fail("unrouted: ${request.method} ${request.url}")
+            }
+        }
+        repo.seedForPreviews(me, emptyList())
+
+        repo.send("bob", "hello") { sendResult = it }
+        withTimeout(5_000) { while (sendResult == null) delay(10) }
+
+        assertEquals(false, sendResult)
+        assertFalse(posted)
+        assertEquals(SendState.FAILED, cache.history("bob").single().state)
+        assertEquals(0, engine.processCount("alice"))
+        assertFalse(engine.hasSession("alice"))
+        assertEquals(null, engine.savedIdentity("alice"))
     }
 
     @Test
@@ -315,6 +357,32 @@ class StringTelephoneRepositoryE2eeTest {
     }
 
     @Test
+    fun `stale self bundle cannot be acknowledged into a trusted identity`() = runBlocking {
+        val engine = FakeE2eeEngine()
+        var ownKeysReads = 0
+        val repo = repository(ChatCache(), engine, FakeRealtimeStream()) { request ->
+            when (request.url.encodedPath) {
+                "/v1/keys/me" -> {
+                    ownKeysReads += 1
+                    ok("""{"registrationId":7,"identityKey":"old-install-identity","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                }
+                else -> fail("unrouted: ${request.method} ${request.url}")
+            }
+        }
+        repo.seedForPreviews(me, emptyList())
+        engine.setChanged("alice", true)
+
+        repo.acknowledgeIdentityChange("alice")
+        withTimeout(5_000) { while (ownKeysReads == 0) delay(10) }
+        delay(300)
+
+        assertEquals(null, engine.savedIdentity("alice"))
+        assertEquals(0, engine.processCount("alice"))
+        assertFalse(engine.hasSession("alice"))
+        assertTrue(engine.identityChanged("alice"))
+    }
+
+    @Test
     fun `established session observes rotation blocks and acknowledgement rebuilds through repository`() = runBlocking {
         val cache = ChatCache()
         val engine = FakeE2eeEngine()
@@ -330,7 +398,7 @@ class StringTelephoneRepositoryE2eeTest {
                     ok("""{"id":$consumedPrekeys,"publicKey":"otk-$consumedPrekeys"}""")
                 }
                 request.url.toString() == "https://phone.example.com/v1/keys/me" -> ok(
-                    """{"registrationId":7,"identityKey":"identity-alice","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                    """{"registrationId":7,"identityKey":"fake-identity-base64","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
                 request.url.toString().contains("/v1/conversations/bob/messages") && request.method == "POST" ->
                     ok("""{"id":"srv-$consumedPrekeys","sender":"alice","recipient":"bob","content":"","createdAt":1,"clientKey":"k1"}""", code = 201)
                 else -> fail("unrouted: ${request.method} ${request.url}")
@@ -404,7 +472,7 @@ class StringTelephoneRepositoryE2eeTest {
                     """{"username":"bob","registrationId":7,"identityKey":"identity-bob","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
                 request.url.encodedPath == "/v1/keys/bob/one-time" -> ok("""{"id":4,"publicKey":"otk-4"}""")
                 request.url.encodedPath == "/v1/keys/me" -> ok(
-                    """{"registrationId":7,"identityKey":"identity-self","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
+                    """{"registrationId":7,"identityKey":"fake-identity-base64","signedPreKey":{"id":1,"publicKey":"signed-pub","signature":"signed-sig"},"kyberPreKey":{"id":2,"publicKey":"kyber-pub","signature":"kyber-sig"},"oneTimePrekeyCount":3}""")
                 request.url.encodedPath.endsWith("/messages") && request.method == "POST" ->
                     ok("""{"id":"srv-1","sender":"alice","recipient":"bob","content":"","createdAt":1,"clientKey":"k1"}""", code = 201)
                 else -> fail("unrouted: ${request.method} ${request.url}")
