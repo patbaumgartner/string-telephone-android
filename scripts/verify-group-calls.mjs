@@ -102,7 +102,8 @@ check('Service — a failed row insert destroys the bridge (no leak)', service.i
 check('Service — membership is the only authorisation (404)', service.includes('if (!withMembers.isMember(member)) throw ApiFailure(HttpStatus.NOT_FOUND, "no such group")'));
 check('Service — bridge must belong to the group in the path', service.includes('if (call.groupId != groupId) throw ApiFailure(HttpStatus.NOT_FOUND, "no such call")'));
 check('Service — state fans out to every group member (ring stop works)', service.includes('members = group.memberNames()') && service.includes('val members = groups.find(groupId)?.let { groups.withMembers(it).memberNames() }'));
-check('Service — last leave destroys and ends', service.includes('if (remaining.isEmpty()) end(groupId, bridgeId, reason = "last-member-left", by = member)'));
+check('Service — last leave checks live PBX members before destroying and ending', service.includes('val actual = runCatching { accounts.withReconcileLock { pbx.conferenceMembers(bridgeId) } }') && service.includes('val stillPresent = reconcileParticipants(call, actual - member, now)') && service.includes('if (stillPresent.isEmpty()) end(groupId, bridgeId, reason = "last-member-left", by = member)'));
+check('Service — reconciliation restores only authorized missing PBX participants', service.includes('fun reconcileParticipants(call: GroupCallRecord, actual: List<String>, now: Long)') && service.includes('conferenceAccess(call.bridgeId, username)'));
 check('Service — failed destroy stays visibly pending and is retried', service.includes('calls.requestEnd(bridgeId') && service.includes('fun reconcile()') && service.includes('accounts.withReconcileLock { pbx.destroyConference(bridgeId) }'));
 
 // ── Server: PbxGateway + dialplan ────────────────────────────────────────────

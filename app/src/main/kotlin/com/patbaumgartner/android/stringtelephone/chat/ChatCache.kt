@@ -174,12 +174,12 @@ class ChatCache {
     }
 
     private fun merge(current: ChatMessage, incoming: ChatMessage, authoritative: Boolean): ChatMessage {
-        // Receipts and failures are monotonic: an older page or duplicated
-        // realtime frame cannot move a visible message backwards.
+        // READ is monotonic. SENT clears FAILED only when authoritative
+        // history supplies a server id; local and realtime duplicates cannot.
         val readAt = current.readAtEpochMs ?: incoming.readAtEpochMs
         val state = when {
             readAt != null || current.state == SendState.READ || incoming.state == SendState.READ -> SendState.READ
-            current.state == SendState.FAILED -> SendState.FAILED
+            current.state == SendState.FAILED && (!authoritative || incoming.serverId == null) -> SendState.FAILED
             else -> incoming.state
         }
         if (!authoritative) {

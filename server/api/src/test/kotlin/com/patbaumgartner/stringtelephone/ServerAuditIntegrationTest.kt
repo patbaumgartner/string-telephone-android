@@ -132,14 +132,14 @@ class ServerAuditIntegrationTest {
             val started = server.post("/v1/groups/${group.group.id}/calls", "{}", alice)
             val bridgeId = Json.parseToJsonElement(started.body()).jsonObject.getValue("bridgeId").jsonPrimitive.content
             val service = server.context.getBean(GroupCallService::class.java)
-            server.pbx.available = false
+            server.pbx.destroyAvailable = false
 
             assertEquals(503, server.post("/v1/groups/${group.group.id}/calls/$bridgeId/leave", "", alice).statusCode())
             val pending = assertNotNull(service.activeCall(group.group.id, "alice"))
             assertNotNull(pending.endRequestedAt)
             assertTrue(server.pbx.conferences.containsKey(bridgeId))
 
-            server.pbx.available = true
+            server.pbx.destroyAvailable = true
             service.reconcile()
             assertNull(service.activeCall(group.group.id, "alice"))
             assertFalse(server.pbx.conferences.containsKey(bridgeId))
@@ -160,6 +160,51 @@ class ServerAuditIntegrationTest {
             server.context.getBean(GroupCallService::class.java).reconcile()
 
             assertNull(server.context.getBean(GroupCallService::class.java).activeCall(group.group.id, "alice"))
+        }
+    }
+
+    @Test
+    fun `last leave restores an authorized PBX participant whose REST join was missed`() {
+        RunningServer().use { server ->
+            server.login()
+            val alice = server.create("alice", "Alice").getValue("apiToken").jsonPrimitive.content
+            server.create("bob", "Bob")
+            val group = server.context.getBean(Groups::class.java).create("Missed join", "alice", listOf("bob"))
+            val started = server.post("/v1/groups/${group.group.id}/calls", "{}", alice)
+            assertEquals(201, started.statusCode(), started.body())
+            val bridgeId = Json.parseToJsonElement(started.body()).jsonObject.getValue("bridgeId").jsonPrimitive.content
+            server.pbx.conferences[bridgeId] = mutableListOf("alice", "bob")
+
+            assertEquals(200, server.post("/v1/groups/${group.group.id}/calls/$bridgeId/leave", "", alice).statusCode())
+
+            assertNotNull(server.context.getBean(GroupCallService::class.java).activeCall(group.group.id, "bob"))
+            assertEquals(listOf("bob"), server.db.sql("SELECT username FROM group_call_participants WHERE bridge_id = :id AND left_at IS NULL ORDER BY username")
+                .param("id", bridgeId).query(String::class.java).list())
+            assertTrue(server.pbx.conferences.containsKey(bridgeId), "Bob's live SIP leg must not be kicked")
+        }
+    }
+
+    @Test
+    fun `reconciliation restores only authorized PBX participants missing from the database`() {
+        RunningServer().use { server ->
+            server.login()
+            val alice = server.create("alice", "Alice").getValue("apiToken").jsonPrimitive.content
+            server.create("bob", "Bob")
+            server.create("mallory", "Mallory")
+            val group = server.context.getBean(Groups::class.java).create("Restore", "alice", listOf("bob"))
+            val started = server.post("/v1/groups/${group.group.id}/calls", "{}", alice)
+            assertEquals(201, started.statusCode(), started.body())
+            val bridgeId = Json.parseToJsonElement(started.body()).jsonObject.getValue("bridgeId").jsonPrimitive.content
+            server.pbx.conferences[bridgeId] = mutableListOf("alice", "bob", "mallory")
+            server.db.sql("UPDATE group_calls SET started_at = 0 WHERE bridge_id = :id").param("id", bridgeId).update()
+
+            server.context.getBean(GroupCallService::class.java).reconcile()
+
+            val participants = server.db.sql("SELECT username FROM group_call_participants WHERE bridge_id = :id AND left_at IS NULL ORDER BY username")
+                .param("id", bridgeId).query(String::class.java).list()
+            assertEquals(setOf("alice", "bob"), participants.toSet())
+            assertFalse("mallory" in participants, "PBX presence must never restore a non-member")
+            assertNotNull(server.context.getBean(GroupCallService::class.java).activeCall(group.group.id, "bob"))
         }
     }
 

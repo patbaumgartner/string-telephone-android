@@ -90,7 +90,23 @@ class GroupCallService(
         existingCall(groupId, bridgeId)
         val now = System.currentTimeMillis()
         val remaining = calls.leave(bridgeId, member, now)
-        if (remaining.isEmpty()) end(groupId, bridgeId, reason = "last-member-left", by = member)
+        if (remaining.isNotEmpty()) {
+            hub.broadcastGroupCallState(groupId, bridgeId, "left", member, group.memberNames())
+            return
+        }
+
+        // A best-effort REST join may have failed while the member's SIP leg
+        // succeeded. Never kick that live member merely because their database
+        // row is missing; reconcile authorized PBX participants before ending.
+        val call = calls.find(bridgeId) ?: return
+        val actual = runCatching { accounts.withReconcileLock { pbx.conferenceMembers(bridgeId) } }
+            .getOrElse {
+                log.warn("Bridge {} participants could not be checked after {} left: {}", bridgeId, member, it.message)
+                hub.broadcastGroupCallState(groupId, bridgeId, "left", member, group.memberNames())
+                return
+            }
+        val stillPresent = reconcileParticipants(call, actual - member, now)
+        if (stillPresent.isEmpty()) end(groupId, bridgeId, reason = "last-member-left", by = member)
         else hub.broadcastGroupCallState(groupId, bridgeId, "left", member, group.memberNames())
     }
 
@@ -121,14 +137,25 @@ class GroupCallService(
             if (now - call.startedAt < START_GRACE_MS) return@forEach
             val actual = runCatching { accounts.withReconcileLock { pbx.conferenceMembers(call.bridgeId) } }
                 .getOrElse { return@forEach }
-            if (actual.isEmpty()) {
-                runCatching { end(call.groupId, call.bridgeId, "no-pbx-participants", "reconciler") }
+            val remaining = reconcileParticipants(call, actual, now)
+            if (remaining.isEmpty()) {
+                val reason = if (actual.isEmpty()) "no-pbx-participants" else "no-authorized-pbx-participants"
+                runCatching { end(call.groupId, call.bridgeId, reason, "reconciler") }
                     .onFailure { log.warn("Empty bridge {} could not be reclaimed: {}", call.bridgeId, it.message) }
-            } else {
-                val stale = calls.participants(call.bridgeId).map { it.username } - actual.toSet()
-                stale.forEach { username -> calls.leave(call.bridgeId, username, now) }
             }
         }
+    }
+
+    /** Removes stale rows and restores authorized live legs whose best-effort REST join was missed. */
+    private fun reconcileParticipants(call: GroupCallRecord, actual: List<String>, now: Long): List<String> {
+        val actualNames = actual.toSet()
+        val recorded = calls.participants(call.bridgeId).map { it.username }.toSet()
+        (recorded - actualNames).forEach { username -> calls.leave(call.bridgeId, username, now) }
+        val missing = actualNames.filter { username ->
+            username !in recorded && conferenceAccess(call.bridgeId, username)
+        }
+        missing.forEach { username -> calls.join(call.bridgeId, username, now) }
+        return calls.participants(call.bridgeId).map { it.username }
     }
 
     /** Authorizes the actual SIP entrance against live membership, not a REST join record. */
