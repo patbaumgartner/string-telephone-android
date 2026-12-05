@@ -19,6 +19,7 @@ const val TEST_PASSPHRASE = "fixture-robin-maple-meadow-lantern-pebble-willow-sc
 
 class FakePbx : PbxGateway {
     @Volatile var available = true
+    @Volatile var destroyAvailable = true
     var applied = emptyList<PbxAccount>()
     var settings = PbxSettings()
     val disconnected = mutableListOf<String>()
@@ -48,6 +49,7 @@ class FakePbx : PbxGateway {
     }
     override fun destroyConference(bridgeId: String) {
         checkAvailable()
+        if (!destroyAvailable) throw PbxUnavailable("Test PBX cannot destroy conferences")
         conferences.remove(bridgeId)
     }
     override fun conferenceMembers(bridgeId: String): List<String> {

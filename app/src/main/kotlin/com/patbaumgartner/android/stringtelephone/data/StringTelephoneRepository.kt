@@ -361,6 +361,8 @@ class StringTelephoneRepository(
         } catch (_: ApiException) {
             return false
         }
+        // During reinstall recovery, the server can still hold the old install's keys.
+        if (peer == me && bundle.identityKey != engine.identityKeyPublicBase64) return false
         // An established ratchet says nothing about the currently published
         // identity. Always compare it before using that ratchet, and keep an
         // acknowledged-but-still-rebuilding session blocked as well.
@@ -466,6 +468,7 @@ class StringTelephoneRepository(
             } catch (_: ApiException) {
                 return@launch
             } ?: return@launch
+            if (peer == me && bundle.identityKey != engine.identityKeyPublicBase64) return@launch
             val oneTime = if (peer == me) {
                 null
             } else {

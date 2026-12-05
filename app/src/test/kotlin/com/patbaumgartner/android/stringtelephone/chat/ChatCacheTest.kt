@@ -61,6 +61,41 @@ class ChatCacheTest {
     }
 
     @Test
+    fun `authoritative sent history resolves a failed optimistic message`() {
+        val cache = ChatCache()
+        cache.append("bob", message("k1", "hello", 1, SendState.FAILED))
+
+        cache.append("bob", ChatMessage("srv-1", "k1", true, "", "hello", 1, SendState.SENT))
+
+        val stored = cache.history("bob").single()
+        assertEquals("srv-1", stored.serverId)
+        assertEquals(SendState.SENT, stored.state)
+    }
+
+    @Test
+    fun `authoritative read history resolves a failed optimistic message and keeps its receipt`() {
+        val cache = ChatCache()
+        cache.append("bob", message("k1", "hello", 1, SendState.FAILED))
+
+        cache.append("bob", ChatMessage("srv-1", "k1", true, "", "hello", 1, SendState.READ, readAtEpochMs = 500))
+
+        val stored = cache.history("bob").single()
+        assertEquals("srv-1", stored.serverId)
+        assertEquals(SendState.READ, stored.state)
+        assertEquals(500L, stored.readAtEpochMs)
+    }
+
+    @Test
+    fun `non-authoritative data does not resolve a local failure`() {
+        val cache = ChatCache()
+        cache.append("bob", message("k1", "hello", 1, SendState.FAILED))
+
+        cache.appendRealtime("bob", ChatMessage("srv-1", "k1", true, "", "hello", 1, SendState.SENT))
+
+        assertEquals(SendState.FAILED, cache.history("bob").single().state)
+    }
+
+    @Test
     fun `conversations are independent`() {
         val cache = ChatCache()
         cache.append("bob", message("k1", "to bob", 1))
