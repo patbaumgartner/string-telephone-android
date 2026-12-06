@@ -111,7 +111,7 @@ check('Service — failed destroy stays visibly pending and is retried', service
 
 check('Gateway — open validates only (no create action exists)', pbx.includes('override fun openConference(bridgeId: String, withVideo: Boolean): Unit = boundary {') && pbx.includes('Asterisk 22 has no\n     * create action'));
 check('Gateway — destroy kicks everyone and confirms empty', pbx.includes('confbridge kick $bridgeId all') && pbx.includes('liveBridgeChannelCount(bridgeId) == 0'));
-check('Gateway — members read from Confbridge channels, not a nonexistent list action', pbx.includes('frame["Application"] == "Confbridge"') && !pbx.includes('"Action" to "ConfbridgeList"'));
+check('Gateway — members and destroy confirmation accept Asterisk 22 ConfBridge casing', pbx.includes('frame["Application"].equals("ConfBridge", ignoreCase = true)') && pbx.includes('it["Application"].equals("ConfBridge", ignoreCase = true)') && !pbx.includes('"Action" to "ConfbridgeList"'));
 check('Gateway — bridge ids validated before any AMI access', pbx.includes('require(bridgeId.matches(Regex("[a-zA-Z0-9-]{1,80}"))) { "Invalid bridge id" }'));
 check('Dialplan — membership checked before generic confbridge entry', config.includes('/internal/pbx/conference-access') && config.includes('same => n(authorized),Confbridge(\\${EXTEN})') && config.includes('same => n,Hangup(21)'));
 
