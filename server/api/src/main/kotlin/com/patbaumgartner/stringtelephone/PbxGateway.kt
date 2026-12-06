@@ -146,7 +146,7 @@ class AsteriskGateway(
         validateBridgeId(bridgeId)
         action(mapOf("Action" to "CoreShowChannels"), "CoreShowChannelsComplete")
             .filter { it["Event"] == "CoreShowChannel" }
-            .filter { it["Application"] == "Confbridge" && it["ApplicationData"]?.startsWith(bridgeId) == true }
+            .filter { it["Application"].equals("ConfBridge", ignoreCase = true) && it["ApplicationData"]?.startsWith(bridgeId) == true }
             .mapNotNull { it["Channel"] }
             .filter { it.startsWith("PJSIP/") }
             .map { it.removePrefix("PJSIP/").substringBeforeLast("-") }
@@ -159,7 +159,7 @@ class AsteriskGateway(
         "CoreShowChannelsComplete",
     ).count { frame ->
         frame["Event"] == "CoreShowChannel" &&
-            frame["Application"] == "Confbridge" &&
+            frame["Application"].equals("ConfBridge", ignoreCase = true) &&
             frame["ApplicationData"]?.startsWith(bridgeId) == true
     }
 

@@ -165,7 +165,8 @@ class PbxGatewayTest {
                             "CoreShowChannels" -> send(
                                 if (bridge == null) "Response: Success\r\nActionID: $id\r\n\r\nEvent: CoreShowChannelsComplete\r\nActionID: $id\r\n\r\n"
                                 else "Response: Success\r\nActionID: $id\r\n\r\n" +
-                                    "Event: CoreShowChannel\r\nActionID: $id\r\nChannel: PJSIP/alice-000001\r\nApplication: Confbridge\r\nApplicationData: $bridge\r\n\r\n" +
+                                    // Asterisk 22 uses this exact casing in CoreShowChannel.
+                                    "Event: CoreShowChannel\r\nActionID: $id\r\nChannel: PJSIP/alice-000001\r\nApplication: ConfBridge\r\nApplicationData: $bridge\r\n\r\n" +
                                     "Event: CoreShowChannelsComplete\r\nActionID: $id\r\n\r\n",
                             )
                             "Command" -> send(
