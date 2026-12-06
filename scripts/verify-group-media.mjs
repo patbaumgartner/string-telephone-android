@@ -141,7 +141,7 @@ check('Integration — outsider 404/403 and cross-binding 403 asserted', groupMe
 check('Integration — WS fan-out carries media fields', groupMediaTest.includes('bobEvents.next("group-message")') && groupMediaTest.includes('payload.getValue("mediaId").jsonPrimitive.content'));
 check('Integration — idempotent client key resend', groupMediaTest.includes('groupMessage(alice, groupId, "img-ok", type = "IMAGE", mediaId = groupImageId)'));
 check('RunningServer — postMultipartGroup helper', runningServer.includes('fun postMultipartGroup(path: String, groupId: String, fileName: String, contentType: String, bytes: ByteArray, bearer: String)'));
-check('Screenshots — GROUP_CHAT_MEDIA route, fixture and capture', screenshotActivity.includes('GROUP_CHAT_MEDIA') && fakeEngine.includes('groupChatMedia: Boolean = false') && fakeEngine.includes('"group-media-image"') && screenshotTest.includes('capture("23-group-chat-media", ScreenshotRoute.GROUP_CHAT_MEDIA)'));
+check('Screenshots — GROUP_CHAT_MEDIA route, fixture and capture', screenshotActivity.includes('GROUP_CHAT_MEDIA') && fakeEngine.includes('groupChatMedia: Boolean = false') && fakeEngine.includes('"group-media-image"') && screenshotTest.includes('capture("23-group-chat-media", ScreenshotRoute.GROUP_CHAT_MEDIA, waitForImage = true)'));
 
 // ── Docs ─────────────────────────────────────────────────────────────────────
 

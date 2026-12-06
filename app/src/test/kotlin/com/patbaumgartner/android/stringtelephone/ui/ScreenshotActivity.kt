@@ -96,12 +96,18 @@ class ScreenshotActivity : ComponentActivity() {
                         ScreenshotRoute.ONBOARDING.ordinal -> OnboardingScreen(viewModel)
                         ScreenshotRoute.CONTACTS.ordinal -> ContactsScreen(viewModel)
                         ScreenshotRoute.CONTACTS_LAST_SEEN.ordinal -> ContactsScreen(viewModel)
+                        ScreenshotRoute.CONTACTS_PREVIEWS.ordinal -> ContactsScreen(viewModel)
                         ScreenshotRoute.CONTACTS_MANAGED.ordinal -> ContactsScreen(viewModel)
                         ScreenshotRoute.CHAT.ordinal -> ChatScreen(peer, viewModel)
                         ScreenshotRoute.CHAT_SCROLLBAR.ordinal ->
                             ChatScreen(peer, viewModel, scrollbarVisible = true)
                         ScreenshotRoute.CHAT_DELIVERY_STATES.ordinal -> ChatScreen(peer, viewModel)
                         ScreenshotRoute.CHAT_IMAGE.ordinal -> ChatScreen(peer, viewModel)
+                        ScreenshotRoute.CHAT_IMAGE_VIEWER.ordinal -> FullScreenImageViewer(
+                            url = "${PreviewMediaServer.baseUrl()}/v1/media/${PreviewMediaServer.MEDIA_ID}",
+                            token = "st_preview_token",
+                            onClose = {},
+                        )
                         ScreenshotRoute.CHAT_REACTIONS.ordinal -> ChatScreen(peer, viewModel)
                         ScreenshotRoute.CHAT_REPLY.ordinal -> ChatScreen(peer, viewModel)
                         ScreenshotRoute.CHAT_DELETION.ordinal -> ChatScreen(peer, viewModel)
@@ -128,4 +134,4 @@ class ScreenshotActivity : ComponentActivity() {
     }
 }
 
-enum class ScreenshotRoute { ONBOARDING, CONTACTS, CHAT, CALL, SETTINGS, CHAT_SCROLLBAR, CHAT_DELIVERY_STATES, CHAT_IMAGE, CHAT_REACTIONS, CHAT_REPLY, CHAT_DELETION, CHAT_VOICE, CHAT_EDITED, CALL_VIDEO, CONTACTS_LAST_SEEN, CONTACTS_PREVIEWS, CONTACTS_MANAGED, GROUPS, GROUP_CHAT, GROUP_CALL_RING, GROUP_CHAT_MEDIA }
+enum class ScreenshotRoute { ONBOARDING, CONTACTS, CHAT, CALL, SETTINGS, CHAT_SCROLLBAR, CHAT_DELIVERY_STATES, CHAT_IMAGE, CHAT_REACTIONS, CHAT_REPLY, CHAT_DELETION, CHAT_VOICE, CHAT_EDITED, CALL_VIDEO, CONTACTS_LAST_SEEN, CONTACTS_PREVIEWS, CONTACTS_MANAGED, GROUPS, GROUP_CHAT, GROUP_CALL_RING, GROUP_CHAT_MEDIA, CHAT_IMAGE_VIEWER }

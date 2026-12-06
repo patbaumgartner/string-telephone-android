@@ -37,6 +37,7 @@ node scripts/verify-e2ee.mjs
 node scripts/verify-groups.mjs
 node scripts/verify-group-calls.mjs
 node scripts/verify-group-media.mjs
+node scripts/verify-ui-polish.mjs
 node scripts/verify-screenshots.mjs
 
 echo "SESSION-VERIFY-OK"

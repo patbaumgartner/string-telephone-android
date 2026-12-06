@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -62,6 +63,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -893,30 +895,34 @@ internal fun ImageBubbleContent(message: ChatMessage, colors: com.patbaumgartner
     Column(modifier = Modifier.padding(6.dp)) {
         Box(
             modifier = Modifier
-                .size(width = 180.dp, height = 180.dp)
-                .clickable { if (fullUrl.isNotBlank()) viewerOpen = true },
+                .size(width = 220.dp, height = 180.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(
+                    enabled = fullUrl.isNotBlank() && !failed,
+                    onClickLabel = stringResource(R.string.cd_view_image_full_screen),
+                ) { viewerOpen = true },
         ) {
-            if (thumbUrl.isNotBlank()) {
-                RemoteImage(url = thumbUrl, token = token, modifier = Modifier.fillMaxSize())
-            }
-            if (failed) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            when {
+                failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(StringTelephoneIcons.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                 }
-            } else if (thumbUrl.isBlank()) {
-                // No URL resolved yet (no session): a quiet placeholder instead of an empty tile.
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                thumbUrl.isNotBlank() -> RemoteImage(
+                    url = thumbUrl,
+                    token = token,
+                    modifier = Modifier.fillMaxSize(),
+                    contentDescription = stringResource(R.string.cd_image_attachment),
+                )
+                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(StringTelephoneIcons.Image, contentDescription = null, tint = colors.meta)
                 }
             }
         }
-        // Same edge as text bubbles: the time row hugs the end that points
-        // away from the sender. Text rows place their meta at the bubble end
-        // (MessageWithMeta), so image rows do the same regardless of the image.
+        // Wrap the metadata instead of forcing the bubble to the maximum width.
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.End,
-            modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 2.dp, top = 4.dp),
+            modifier = Modifier.align(Alignment.End).padding(start = 6.dp, end = 2.dp, top = 4.dp),
         ) {
             Text(time, style = MaterialTheme.typography.labelSmall, color = colors.meta)
             if (message.fromMe) {
@@ -936,9 +942,42 @@ internal fun ImageBubbleContent(message: ChatMessage, colors: com.patbaumgartner
         }
     }
     if (viewerOpen) {
-        androidx.compose.ui.window.Dialog(onDismissRequest = { viewerOpen = false }) {
-            Surface(color = Color.Black) {
-                RemoteImage(url = fullUrl, token = token, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { viewerOpen = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            FullScreenImageViewer(fullUrl, token, onClose = { viewerOpen = false })
+        }
+    }
+}
+
+@Composable
+internal fun FullScreenImageViewer(url: String, token: String?, onClose: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            RemoteImage(
+                url = url,
+                token = token,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit,
+                contentDescription = stringResource(R.string.cd_image_full_screen),
+            )
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+            ) {
+                Icon(
+                    StringTelephoneIcons.Close,
+                    contentDescription = stringResource(R.string.cd_close_image_viewer),
+                    tint = Color.White,
+                )
             }
         }
     }
