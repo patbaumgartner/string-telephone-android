@@ -76,6 +76,16 @@ class ScreenshotTest {
         capture("dark-chat-image", ScreenshotRoute.CHAT_IMAGE, dark = true, waitForImage = true)
     }
 
+    @Test
+    fun captureChatImageViewer() {
+        capture("24-chat-image-viewer", ScreenshotRoute.CHAT_IMAGE_VIEWER, waitForImage = true)
+    }
+
+    @Test
+    fun captureDarkChatImageViewer() {
+        capture("dark-chat-image-viewer", ScreenshotRoute.CHAT_IMAGE_VIEWER, dark = true, waitForImage = true)
+    }
+
     /** Reaction chips under text bubbles (Phase 8, ADR-0011). */
     @Test
     fun captureChatReactions() {
@@ -166,7 +176,7 @@ class ScreenshotTest {
     /** A group chat with an image and a voice message from members (Phase 21). */
     @Test
     fun captureGroupChatMedia() {
-        capture("23-group-chat-media", ScreenshotRoute.GROUP_CHAT_MEDIA)
+        capture("23-group-chat-media", ScreenshotRoute.GROUP_CHAT_MEDIA, waitForImage = true)
     }
 
     @Test
@@ -176,7 +186,7 @@ class ScreenshotTest {
 
     @Test
     fun captureDarkScreens() {
-        ScreenshotRoute.entries.filter { it != ScreenshotRoute.CHAT_IMAGE }.forEach { route ->
+        ScreenshotRoute.entries.filter { it != ScreenshotRoute.CHAT_IMAGE && it != ScreenshotRoute.CHAT_IMAGE_VIEWER }.forEach { route ->
             capture("dark-${route.name.lowercase().replace('_', '-')}", route, dark = true)
         }
     }
@@ -229,8 +239,13 @@ class ScreenshotTest {
             RemoteImagePreview = null
             // Prove the media URL the bubble builds is really fetchable with
             // the preview token: same path, same auth the app would send.
+            val mediaPath = if (route == ScreenshotRoute.CHAT_IMAGE_VIEWER) {
+                "/v1/media/${PreviewMediaServer.MEDIA_ID}"
+            } else {
+                "/v1/media/${PreviewMediaServer.MEDIA_ID}/thumbnail"
+            }
             val media = java.net.URL(
-                "${PreviewMediaServer.baseUrl()}/v1/media/${PreviewMediaServer.MEDIA_ID}/thumbnail",
+                "${PreviewMediaServer.baseUrl()}$mediaPath",
             ).openConnection() as java.net.HttpURLConnection
             media.setRequestProperty("Authorization", "Bearer st_preview_token")
             check(media.responseCode == 200) { "preview media URL not fetchable: ${media.responseCode}" }

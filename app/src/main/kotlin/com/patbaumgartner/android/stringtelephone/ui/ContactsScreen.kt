@@ -359,7 +359,9 @@ private fun ConversationRow(
                     Text(
                         previewTimestamp(preview.sentAtEpochMs),
                         color = StringTelephoneTheme.accents.textMuted,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
