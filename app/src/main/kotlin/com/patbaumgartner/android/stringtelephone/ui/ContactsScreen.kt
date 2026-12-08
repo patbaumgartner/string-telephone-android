@@ -316,7 +316,7 @@ private fun ConversationRow(
                 Text(
                     contact.displayName,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (unreadCount > 0) FontWeight.Bold else null,
+                    fontWeight = if (unreadCount > 0) FontWeight.SemiBold else null,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -361,6 +361,7 @@ private fun ConversationRow(
                         color = StringTelephoneTheme.accents.textMuted,
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

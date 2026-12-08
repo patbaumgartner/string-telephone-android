@@ -10,9 +10,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,9 +56,11 @@ fun RemoteImage(
     }
     var bitmap by remember(url) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var loadFailed by remember(url, token) { mutableStateOf(false) }
-    LaunchedEffect(url, token) {
+    var reloadKey by remember(url, token) { mutableIntStateOf(0) }
+    LaunchedEffect(url, token, reloadKey) {
         if (url.isBlank()) return@LaunchedEffect
         loadFailed = false
+        bitmap = null
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val client = OkHttpClient()
@@ -93,11 +97,21 @@ fun RemoteImage(
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center,
                     )
+                    TextButton(onClick = { reloadKey++ }) {
+                        Text(stringResource(R.string.retry), style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             } else {
                 val loading = stringResource(R.string.image_loading)
                 CircularProgressIndicator(
                     modifier = Modifier.size(32.dp).semantics { this.contentDescription = loading },
+                )
+                Text(
+                    loading,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 8.dp),
                 )
             }
         }

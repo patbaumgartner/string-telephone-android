@@ -169,9 +169,10 @@
     <string name="preview_deleted">Message deleted</string>
     <string name="preview_image">Photo</string>
     <string name="preview_voice">Voice message</string>
-    <string name="cd_image_attachment">Image attachment. Double-tap to view full size.</string>
-    <string name="cd_image_full_screen">Full-screen image attachment</string>
+    <string name="cd_image_attachment">Image attachment. Tap to view full size.</string>
+    <string name="cd_image_full_screen">Full-screen image attachment. Pinch to zoom.</string>
     <string name="cd_close_image_viewer">Close image viewer</string>
+    <string name="image_viewer_reset_zoom">Reset zoom</string>
     <string name="cd_view_image_full_screen">View image full screen</string>
     <string name="image_loading">Loading image…</string>
     <string name="image_load_failed">Couldn’t load image</string>

@@ -7,6 +7,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +58,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -73,9 +77,11 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -90,6 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.patbaumgartner.android.stringtelephone.R
@@ -954,17 +961,82 @@ internal fun ImageBubbleContent(message: ChatMessage, colors: com.patbaumgartner
     }
 }
 
+private const val MAX_IMAGE_ZOOM = 5f
+
+/**
+ * Full-screen image viewer: pinch to zoom, drag to pan once zoomed, double-tap
+ * to toggle zoom, and a reset control so a zoomed image can never be lost
+ * off-screen. The image is edge-to-edge; only the controls are inset.
+ */
 @Composable
 internal fun FullScreenImageViewer(url: String, token: String?, onClose: () -> Unit) {
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    val transformState = rememberTransformableState { _, zoomChange, panChange, _ ->
+        val next = (zoom * zoomChange).coerceIn(1f, MAX_IMAGE_ZOOM)
+        val maxX = viewport.width * (next - 1f) / 2f
+        val maxY = viewport.height * (next - 1f) / 2f
+        pan = if (next <= 1f) {
+            Offset.Zero
+        } else {
+            Offset(
+                x = (pan.x + panChange.x).coerceIn(-maxX, maxX),
+                y = (pan.y + panChange.y).coerceIn(-maxY, maxY),
+            )
+        }
+        zoom = next
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
             RemoteImage(
                 url = url,
                 token = token,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { viewport = it }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (zoom > 1f) {
+                                    zoom = 1f
+                                    pan = Offset.Zero
+                                } else {
+                                    zoom = 2.5f
+                                }
+                            },
+                        )
+                    }
+                    .transformable(transformState)
+                    .graphicsLayer {
+                        scaleX = zoom
+                        scaleY = zoom
+                        translationX = pan.x
+                        translationY = pan.y
+                    },
                 contentScale = ContentScale.Fit,
                 contentDescription = stringResource(R.string.cd_image_full_screen),
             )
+            if (zoom > 1f) {
+                TextButton(
+                    onClick = {
+                        zoom = 1f
+                        pan = Offset.Zero
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                ) {
+                    Text(
+                        stringResource(R.string.image_viewer_reset_zoom),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                    )
+                }
+            }
             IconButton(
                 onClick = onClose,
                 modifier = Modifier
