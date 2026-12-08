@@ -8,6 +8,7 @@ const read = (path) => readFileSync(join(root, path), 'utf8');
 const contacts = read('app/src/main/kotlin/com/patbaumgartner/android/stringtelephone/ui/ContactsScreen.kt');
 const chat = read('app/src/main/kotlin/com/patbaumgartner/android/stringtelephone/ui/ChatScreen.kt');
 const remote = read('app/src/main/kotlin/com/patbaumgartner/android/stringtelephone/ui/RemoteImage.kt');
+const theme = read('app/src/main/kotlin/com/patbaumgartner/android/stringtelephone/ui/theme/Theme.kt');
 const routes = read('app/src/test/kotlin/com/patbaumgartner/android/stringtelephone/ui/ScreenshotActivity.kt');
 const screenshots = read('app/src/test/kotlin/com/patbaumgartner/android/stringtelephone/ui/ScreenshotTest.kt');
 const assertions = [];
@@ -29,6 +30,20 @@ check(chat.includes('.statusBarsPadding()') && chat.includes('cd_close_image_vie
 check(remote.includes('contentDescription: String? = null'), 'remote images expose content descriptions');
 check(remote.includes('CircularProgressIndicator') && remote.includes('image_loading'), 'remote image loading is visible');
 check(remote.includes('image_load_failed') && remote.includes('MaterialTheme.colorScheme.error'), 'remote image failures are visible');
+check(remote.includes('reloadKey') && remote.includes('R.string.retry'), 'failed images can be retried without leaving the screen');
+
+const TYPE_SLOTS = [
+  'displayLarge', 'displayMedium', 'displaySmall',
+  'headlineLarge', 'headlineMedium', 'headlineSmall',
+  'titleLarge', 'titleMedium', 'titleSmall',
+  'bodyLarge', 'bodyMedium', 'bodySmall',
+  'labelLarge', 'labelMedium', 'labelSmall',
+];
+for (const slot of TYPE_SLOTS) {
+  check(new RegExp(`\\b${slot} = TextStyle\\(`).test(theme), `typography defines ${slot} in the bundled family`);
+}
+check(chat.includes('rememberTransformableState') && chat.includes('MAX_IMAGE_ZOOM'), 'image viewer supports pinch zoom');
+check(chat.includes('image_viewer_reset_zoom') && chat.includes('statusBarsPadding'), 'image viewer has safe reset and close controls');
 
 const honestRoutes = (source) =>
   source.includes('ScreenshotRoute.CONTACTS_PREVIEWS.ordinal -> ContactsScreen(viewModel)') &&
