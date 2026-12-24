@@ -30,6 +30,7 @@ node scripts/check-docs-jdk.mjs
 node scripts/check-protocol-doc.mjs
 node scripts/check-release-sdk.mjs
 node scripts/check-secrets.mjs
+node scripts/verify-ui-polish.mjs
 node --test scripts/test-deploy.mjs scripts/test-admin-ui.mjs scripts/test-auto-merge.mjs
 node --test scripts/test-provisioning.mjs
 node scripts/check-design.mjs
