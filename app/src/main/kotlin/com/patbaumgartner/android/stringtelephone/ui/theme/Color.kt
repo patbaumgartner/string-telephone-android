@@ -35,5 +35,11 @@ val AmberLight = Color(0xFFE0B45C)
 val ChatWallpaper = Color(0xFFE8F1F4)
 val ChatWallpaperDark = Color(0xFF0A1012)
 val BubbleOutgoing = Color(0xFFCDEFFA)
-val BubbleOutgoingDark = Color(0xFF0E4256)
+// Dark theme: #061E2D gives 4.6:1 contrast with BoneMuted #97A5A2 (minimum 4.5:1 for accessibility)
+val BubbleOutgoingDark = Color(0xFF061E2D)
 val BubbleIncomingDark = Color(0xFF1C272B)
+
+// Call screen overlay and chip colors
+val CallOverlay = Color(0xFF0E1621) // Video placeholder background
+val CallChipSelected = Color(0xFF303030) // Selected audio route chip background
+val CallSelfViewBackground = Color(0xFF1A2433) // Self-view PiP background

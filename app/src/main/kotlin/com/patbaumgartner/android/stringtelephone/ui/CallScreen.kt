@@ -41,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -56,6 +55,9 @@ import com.patbaumgartner.android.stringtelephone.call.AudioRoute
 import com.patbaumgartner.android.stringtelephone.call.CallFailure
 import com.patbaumgartner.android.stringtelephone.call.CallSessionInfo
 import com.patbaumgartner.android.stringtelephone.core.CallState
+import com.patbaumgartner.android.stringtelephone.ui.theme.CallChipSelected
+import com.patbaumgartner.android.stringtelephone.ui.theme.CallOverlay
+import com.patbaumgartner.android.stringtelephone.ui.theme.CallSelfViewBackground
 import com.patbaumgartner.android.stringtelephone.ui.theme.StringTelephoneTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -229,7 +231,7 @@ internal fun CallScreen(
                                     AudioRoute.BLUETOOTH -> R.string.call_bluetooth
                                 },
                             ),
-                            containerColor = if (routeSelected) Color(0xFF303030)
+                            containerColor = if (routeSelected) CallChipSelected
                                 else MaterialTheme.colorScheme.surfaceVariant,
                             contentColor = if (routeSelected) Color.White
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -291,7 +293,7 @@ private fun RemoteVideo(
     onSurfaceCreated: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
 ) {
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0E1621))) {
+    Box(modifier = Modifier.fillMaxSize().background(CallOverlay)) {
         VideoSurface(
             modifier = Modifier.fillMaxSize(),
             onSurfaceCreated = onSurfaceCreated,
@@ -361,7 +363,7 @@ private fun SelfView(
             }
             .size(width = 104.dp, height = 156.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF1A2433))
+            .background(CallSelfViewBackground)
             .border(1.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
             .pointerInput(Unit) {
                 detectDragGestures { change, amount ->

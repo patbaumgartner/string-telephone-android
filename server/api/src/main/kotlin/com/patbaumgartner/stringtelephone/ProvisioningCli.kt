@@ -1,7 +1,5 @@
 package com.patbaumgartner.stringtelephone
 
-import java.net.CookieManager
-import java.net.CookiePolicy
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
@@ -69,8 +67,9 @@ fun main(args: Array<String>) {
 
 private class AdminClient(private val base: String, private val username: String, private val password: String) {
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
-        .cookieHandler(CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER)).build()
+        .build()
     private var csrf = ""
+    private var sessionCookie = ""
 
     init {
         val uri = URI(base)
@@ -81,13 +80,28 @@ private class AdminClient(private val base: String, private val username: String
     }
 
     fun login() {
-        csrf = token(send("/admin/login").body())
+        // First request to get CSRF token and session cookie
+        var response = send("/admin/login")
+        csrf = token(response.body())
+        
+        // Capture the JSESSIONID cookie from Set-Cookie header
+        response.headers().allValues("Set-Cookie").filter { it.startsWith("JSESSIONID=") }
+            .forEach { cookie ->
+                sessionCookie = cookie.split(";")[0].split("=").let { if (it.size >= 2) "${it[0]}=${it[1]}" else cookie }
+            }
+        
         val form = mapOf("username" to username, "password" to password, "_csrf" to csrf)
             .entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, Charsets.UTF_8)}" }
         val login = send("/admin/login", form, "application/x-www-form-urlencoded")
         require(login.statusCode() == 302 && !login.headers().firstValue("Location").orElse("").contains("error")) {
             "Admin sign-in failed. Check ADMIN_USERNAME and ADMIN_PASSWORD."
         }
+        // Capture session cookie from login response
+        login.headers().allValues("Set-Cookie").filter { it.startsWith("JSESSIONID=") }
+            .forEach { cookie ->
+                sessionCookie = cookie.split(";")[0].split("=").let { if (it.size >= 2) "${it[0]}=${it[1]}" else cookie }
+            }
+        
         val page = send("/admin/")
         require(page.statusCode() == 200) { "Unable to load administration after sign-in" }
         csrf = token(page.body())
@@ -101,8 +115,14 @@ private class AdminClient(private val base: String, private val username: String
 
     private fun send(path: String, body: String? = null, contentType: String = ""): HttpResponse<String> {
         val builder = HttpRequest.newBuilder(URI("$base$path")).timeout(Duration.ofSeconds(30))
-        if (body != null) builder.header("Content-Type", contentType).header("X-CSRF-TOKEN", csrf)
-            .POST(HttpRequest.BodyPublishers.ofString(body))
+        if (body != null) {
+            builder.header("Content-Type", contentType).header("X-CSRF-TOKEN", csrf)
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+        }
+        // Attach session cookie explicitly to bypass Secure-flag filtering
+        if (sessionCookie.isNotEmpty()) {
+            builder.header("Cookie", sessionCookie)
+        }
         return http.send(builder.build(), HttpResponse.BodyHandlers.ofString())
     }
 

@@ -32,7 +32,7 @@ internal fun AuthorNote(
     val styledAuthorNote = buildAnnotatedString {
         append(authorNote)
         if (authorStart >= 0) {
-            addStyle(SpanStyle(fontWeight = FontWeight.Bold), authorStart, authorStart + authorName.length)
+            addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), authorStart, authorStart + authorName.length)
         }
     }
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
