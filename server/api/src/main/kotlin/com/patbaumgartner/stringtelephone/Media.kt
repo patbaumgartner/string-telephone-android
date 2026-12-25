@@ -4,6 +4,7 @@ import com.patbaumgartner.stringtelephone.media.MediaObject
 import com.patbaumgartner.stringtelephone.media.MediaStore
 import com.patbaumgartner.stringtelephone.media.mediaKey
 import org.springframework.jdbc.core.simple.JdbcClient
+import java.awt.Image
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -12,6 +13,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import javax.imageio.ImageIO
 import javax.imageio.ImageIO.getImageReadersByFormatName
+import javax.imageio.ImageReader
 import javax.imageio.stream.MemoryCacheImageInputStream
 
 data class MediaRecord(
@@ -155,8 +157,8 @@ class MediaService(
         
         try {
             reader.input = imageInput
-            val width = reader.width
-            val height = reader.height
+            val width = reader.getWidth(0)
+            val height = reader.getHeight(0)
             
             // Reject images with dimensions too large (would cause OOM on decode)
             if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
@@ -167,7 +169,7 @@ class MediaService(
             }
             
             // Reject images with total pixels too large
-            if (width * height > MAX_IMAGE_PIXELS) {
+            if (width.toLong() * height.toLong() > MAX_IMAGE_PIXELS) {
                 throw ApiFailure(
                     org.springframework.http.HttpStatus.BAD_REQUEST,
                     "image too large (${width * height} pixels; max ${MAX_IMAGE_PIXELS})"
