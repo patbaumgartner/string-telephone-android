@@ -11,12 +11,18 @@ class ThemeContrastTest {
     fun `light theme text and controls have readable contrast`() {
         verifyTextContrast(LightScheme)
         assertContrast(BrandCyanDeep, LightScheme.background)
+        // ChatColors: meta on outgoing/incoming bubbles (light theme)
+        assertContrast(LightChatColors.meta, LightChatColors.outgoing)
+        assertContrast(LightChatColors.meta, LightChatColors.incoming)
     }
 
     @Test
     fun `dark theme text and controls have readable contrast`() {
         verifyTextContrast(DarkScheme)
         assertContrast(BrandCyanLight, DarkScheme.background)
+        // ChatColors: meta on outgoing/incoming bubbles (dark theme)
+        assertContrast(DarkChatColors.meta, DarkChatColors.outgoing)
+        assertContrast(DarkChatColors.meta, DarkChatColors.incoming)
     }
 
     private fun verifyTextContrast(scheme: ColorScheme) {
