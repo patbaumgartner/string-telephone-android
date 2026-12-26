@@ -160,7 +160,7 @@ internal fun GroupRow(
         Text(
             group.name,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = if (unreadCount > 0) FontWeight.Bold else null,
+            fontWeight = if (unreadCount > 0) FontWeight.SemiBold else null,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),

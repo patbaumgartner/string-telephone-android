@@ -1,5 +1,6 @@
 package com.patbaumgartner.android.stringtelephone.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -243,7 +244,7 @@ internal val StringTelephoneTypography: Typography = typography(StringTelephoneF
 
 @Composable
 fun StringTelephoneTheme(
-    darkTheme: Boolean = androidx.compose.foundation.isSystemInDarkTheme(),
+    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
     val accents = if (darkTheme) {

@@ -21,7 +21,7 @@ test("installed CLI authenticates and provisions through the running API, never 
       const form = new URLSearchParams(body);
       assert.equal(form.get("username"), "operator");
       assert.equal(form.get("password"), passphrase);
-      response.writeHead(302, { Location: "/admin/", "Set-Cookie": "JSESSIONID=fixture; Path=/" });
+      response.writeHead(302, { Location: "/admin/", "Set-Cookie": "JSESSIONID=fixture; Path=/; Secure; HttpOnly; SameSite=Strict" });
       response.end();
     } else if (request.url === "/admin/login" || request.url === "/admin/") {
       response.end('<form><input name="_csrf" type="hidden" value="fixture-csrf"></form>');

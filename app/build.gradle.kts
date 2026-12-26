@@ -170,7 +170,6 @@ dependencies {
     implementation(libs.libsignal.android)
     coreLibraryDesugaring(libs.desugaring.lib)
     implementation(libs.androidx.security.crypto)
-    implementation(libs.core.telecom)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
