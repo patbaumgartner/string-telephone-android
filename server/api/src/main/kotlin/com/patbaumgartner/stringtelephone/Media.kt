@@ -12,6 +12,9 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
 import javax.imageio.ImageIO
+import javax.imageio.ImageIO.getImageReadersByFormatName
+import javax.imageio.ImageReader
+import javax.imageio.stream.MemoryCacheImageInputStream
 
 data class MediaRecord(
     val id: String,
@@ -42,6 +45,10 @@ class MediaService(
         const val MAX_AUDIO_BYTES = 50L * 1024 * 1024
         val IMAGE_TYPES = setOf("image/jpeg", "image/png", "image/webp", "image/gif")
         val AUDIO_TYPES = setOf("audio/mpeg", "audio/ogg", "audio/mp4", "audio/aac", "audio/wav")
+        // Dimension limits to prevent OOM from crafted images with huge declared dimensions
+        // (~80 MP limit to avoid ~10 GB allocation on 50000x50000 PNG)
+        const val MAX_IMAGE_DIMENSION = 20000
+        const val MAX_IMAGE_PIXELS = 80_000_000 // 80 megapixels
     }
 
     fun allowed(contentType: String, size: Long): Boolean {
@@ -70,8 +77,9 @@ class MediaService(
         var thumbKey: String? = null
         var dimensions: Pair<Int, Int>? = null
         if (contentType.lowercase() in IMAGE_TYPES) {
+            // Validate image dimensions BEFORE full decode to prevent OOM attacks
+            dimensions = validateImageDimensions(bytes)
             thumbKey = generateThumbnail(id, bytes)
-            dimensions = imageDimensions(bytes)
         }
 
         val now = clock()
@@ -132,6 +140,48 @@ class MediaService(
     }.optional().orElse(null)
 
     fun getRecord(id: String): MediaRecord? = mediaRecord(id)
+
+    /**
+     * Header-only dimension check before full decode to prevent OOM attacks
+     * from images with huge declared dimensions in the header.
+     */
+    private fun validateImageDimensions(bytes: ByteArray): Pair<Int, Int> {
+        val input = ByteArrayInputStream(bytes)
+        val imageInput = MemoryCacheImageInputStream(input)
+        
+        val reader = getImageReadersByFormatName("jpeg").next()
+            ?: getImageReadersByFormatName("png").next()
+            ?: getImageReadersByFormatName("webp").next()
+            ?: getImageReadersByFormatName("gif").next()
+            ?: throw ApiFailure(org.springframework.http.HttpStatus.BAD_REQUEST, "image format not supported")
+        
+        try {
+            reader.input = imageInput
+            val width = reader.getWidth(0)
+            val height = reader.getHeight(0)
+            
+            // Reject images with dimensions too large (would cause OOM on decode)
+            if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
+                throw ApiFailure(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "image dimensions too large ($width x $height; max ${MAX_IMAGE_DIMENSION}px per side)"
+                )
+            }
+            
+            // Reject images with total pixels too large
+            if (width.toLong() * height.toLong() > MAX_IMAGE_PIXELS) {
+                throw ApiFailure(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "image too large (${width * height} pixels; max ${MAX_IMAGE_PIXELS})"
+                )
+            }
+            
+            return width to height
+        } finally {
+            reader.dispose()
+            imageInput.close()
+        }
+    }
 
     private fun imageDimensions(bytes: ByteArray): Pair<Int, Int>? {
         val image = ImageIO.read(ByteArrayInputStream(bytes)) ?: return null
