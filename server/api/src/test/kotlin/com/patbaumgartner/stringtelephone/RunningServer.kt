@@ -75,6 +75,7 @@ class RunningServer(extra: Map<String, String> = emptyMap(), val http: HttpClien
     .cookieHandler(CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER)).connectTimeout(Duration.ofSeconds(5)).build()) : AutoCloseable {
     val context = SpringApplicationBuilder(StringTelephoneServer::class.java, FakePbxConfiguration::class.java).run(
         *(mapOf("server.port" to "0", "server.shutdown" to "immediate",
+            "server.servlet.session.cookie.secure" to "false",
             "st.admin.username" to "operator", "st.admin.password" to TEST_PASSPHRASE, "st.pbx.password" to TEST_PASSPHRASE,
             "logging.level.root" to "ERROR") + TestPostgres.springArgs() + extra).map { "--${it.key}=${it.value}" }.toTypedArray(),
     )
