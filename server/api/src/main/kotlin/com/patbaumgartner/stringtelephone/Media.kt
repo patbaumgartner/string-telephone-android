@@ -12,8 +12,6 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
 import javax.imageio.ImageIO
-import javax.imageio.ImageIO.getImageReadersByFormatName
-import javax.imageio.ImageReader
 import javax.imageio.stream.MemoryCacheImageInputStream
 
 data class MediaRecord(
@@ -145,16 +143,16 @@ class MediaService(
      * Header-only dimension check before full decode to prevent OOM attacks
      * from images with huge declared dimensions in the header.
      */
-    private fun validateImageDimensions(bytes: ByteArray): Pair<Int, Int> {
-        val input = ByteArrayInputStream(bytes)
-        val imageInput = MemoryCacheImageInputStream(input)
-        
-        val reader = getImageReadersByFormatName("jpeg").next()
-            ?: getImageReadersByFormatName("png").next()
-            ?: getImageReadersByFormatName("webp").next()
-            ?: getImageReadersByFormatName("gif").next()
-            ?: throw ApiFailure(org.springframework.http.HttpStatus.BAD_REQUEST, "image format not supported")
-        
+    private fun validateImageDimensions(bytes: ByteArray): Pair<Int, Int>? {
+        val imageInput = MemoryCacheImageInputStream(ByteArrayInputStream(bytes))
+
+        // Detect the reader from the bytes themselves (magic bytes), not from the
+        // declared content type: getImageReadersByFormatName("jpeg") always returns
+        // a reader even for PNG bytes, which then fails with an IIOException.
+        val readers = ImageIO.getImageReaders(imageInput)
+        if (!readers.hasNext()) return null
+        val reader = readers.next()
+
         try {
             reader.input = imageInput
             val width = reader.getWidth(0)
