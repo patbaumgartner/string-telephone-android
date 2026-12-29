@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshIncomingCallAccess()
+        viewModel.updateBatteryExempt(AppNotifier.isIgnoringBatteryOptimizations(this))
     }
 
     override fun onStop() {

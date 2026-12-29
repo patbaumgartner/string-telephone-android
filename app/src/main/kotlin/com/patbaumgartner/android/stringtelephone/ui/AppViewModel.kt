@@ -93,6 +93,14 @@ class AppViewModel(
         incomingCallAccess = access
     }
 
+    /** Whether the closed app is exempt from Doze; refreshed whenever the UI resumes. */
+    var batteryExempt by mutableStateOf(true)
+        private set
+
+    fun updateBatteryExempt(exempt: Boolean) {
+        batteryExempt = exempt
+    }
+
     /** Set when the user tapped Answer in the notification; the UI runs the microphone gate. */
     var pendingAnswer by mutableStateOf(false)
     /** An Answer tap that landed before the engine knew about the ring (M-6). */

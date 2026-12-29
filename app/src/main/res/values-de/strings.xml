@@ -33,6 +33,7 @@
     <string name="incoming_call_access_notifications">Benachrichtigungen sind aus, daher klingeln eingehende Anrufe nur, während String Telephone offen ist.</string>
     <string name="incoming_call_access_allow">Erlauben</string>
     <string name="not_now">Nicht jetzt</string>
+    <string name="battery_restricted_notice">Android kann die App im Hintergrund anhalten, sodass Nachrichten und Anrufe verspätet ankommen. Erlaube die Akkunutzung ohne Einschränkungen, damit die App auch geschlossen erreichbar bleibt.</string>
     <string name="contacts_title">Kontakte</string>
     <string name="contacts_empty">Noch niemand hier</string>
     <string name="contacts_empty_hint">Bitte deine Serververwaltung, die Personen einzurichten, die du erreichen willst.</string>
