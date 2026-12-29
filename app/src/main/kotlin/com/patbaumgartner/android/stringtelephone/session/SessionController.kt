@@ -219,12 +219,12 @@ class SessionController(
                 if (!appVisible) showIncomingCall(event.remoteUser, event.withVideo)
             }
             is CallEvent.CallConnected -> {
-                val calledBack = awaitingIncomingPeer
                 awaitingIncomingPeer = null
                 AppNotifier.cancelIncomingCall(context)
-                // A connected call (typically calling the person back) makes the
-                // missed-call entry obsolete.
-                if (calledBack == null || event.remoteUser == lastMissedPeer) {
+                // The missed-call entry becomes obsolete only when this call is
+                // WITH the missed peer (answered, or called back) — not for an
+                // unrelated outgoing call.
+                if (event.remoteUser == lastMissedPeer) {
                     lastMissedPeer = null
                     AppNotifier.cancelMissedCallNotification(context)
                 }
