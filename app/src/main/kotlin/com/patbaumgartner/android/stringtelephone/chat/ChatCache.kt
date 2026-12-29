@@ -96,8 +96,32 @@ data class ChatMessage(
  * Mutations emit the affected peer on [changes] so repository-level
  * StateFlows can refresh; the cache itself stays framework-free.
  */
-class ChatCache {
+class ChatCache(
+    /**
+     * Optional at-rest persistence for "delete for me" (ADR-0011, Phase 10).
+     * Hidden message server ids survive process death and are re-applied when
+     * authoritative history rows replay through [append]. The ids are not
+     * secrets; a plain preferences-backed store is appropriate.
+     */
+    private val storage: com.patbaumgartner.android.stringtelephone.security.KeyValueStore? = null,
+) {
     private val byPeer = LinkedHashMap<String, MutableList<ChatMessage>>()
+
+    // "Delete for me" (ADR-0011, Phase 10): the server record is untouched, so
+    // the local hide must outlive the cache entry itself. History reloads
+    // re-append the same row under its server id; without this set the hidden
+    // message would resurrect on every conversation open.
+    private val hiddenIds = HashSet<String>()
+
+    init {
+        storage?.let { store ->
+            for (key in store.keys()) {
+                if (key.startsWith(HIDDEN_KEY_PREFIX)) {
+                    store.get(key)?.let { hiddenIds += it }
+                }
+            }
+        }
+    }
 
     // Replay so a collector that subscribes after the last mutation still
     // sees the affected peers (Phase 15 previews rely on this at startup).
@@ -110,6 +134,10 @@ class ChatCache {
 
     private fun emit(peer: String) {
         _changes.tryEmit(peer)
+    }
+
+    companion object {
+        private const val HIDDEN_KEY_PREFIX = "hidden_message:"
     }
 
     @Synchronized
@@ -151,6 +179,10 @@ class ChatCache {
     fun appendRealtime(peer: String, message: ChatMessage): Boolean = upsert(peer, message, authoritative = false)
 
     private fun upsert(peer: String, message: ChatMessage, authoritative: Boolean): Boolean {
+        // A locally hidden row never comes back through history replay or a
+        // realtime annotation frame ("delete for me", ADR-0011, Phase 10).
+        val hid = message.serverId
+        if (hid != null && hid in hiddenIds) return false
         val list = byPeer.getOrPut(peer) { ArrayList() }
         val existing = list.indexOfFirst { candidate ->
             (message.serverId != null && candidate.serverId == message.serverId) ||
@@ -438,6 +470,12 @@ class ChatCache {
         val list = byPeer[peer] ?: return false
         val index = list.indexOfFirst { it.clientKey == clientKey }
         if (index < 0) return false
+        // Remember the server identity so a history replay cannot resurrect
+        // the message; only persisted when a store is wired (app runtime).
+        list[index].serverId?.let { id ->
+            hiddenIds += id
+            storage?.put(HIDDEN_KEY_PREFIX + id, id)
+        }
         list.removeAt(index)
         emit(peer)
         return true

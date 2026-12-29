@@ -36,12 +36,20 @@ class SessionController(
     private val credentialStore: CredentialStore,
     private val repository: StringTelephoneRepository,
     private val engine: CallEngine,
+    /**
+     * Durable state for actions that must outlive the process. The shade's
+     * Decline (M-3) is recorded here: a fresh process has no SIP dialog, and
+     * the recorded peer rejects the re-INVITE after the engine re-registers.
+     */
+    private val stateStore: com.patbaumgartner.android.stringtelephone.security.KeyValueStore? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var started = false
     private var appVisible = false
     private var visibleChat: String? = null
     private var awaitingIncomingPeer: String? = null
+    /** Peer of the most recent unanswered call; owns the missed-call shade entry. */
+    private var lastMissedPeer: String? = null
     private var engineConfig: EngineConfig? = null
     private var credentialsPendingVerification = false
     private var retryJob: Job? = null
@@ -141,6 +149,34 @@ class SessionController(
         AppNotifier.cancelIncomingCall(context)
     }
 
+    private fun persistDeclined(peer: String) {
+        stateStore?.put(DECLINED_PEER_KEY, peer)
+        stateStore?.put(DECLINED_AT_KEY, System.currentTimeMillis().toString())
+    }
+
+    private fun declinedPeer(): String? {
+        val store = stateStore ?: return null
+        val peer = store.get(DECLINED_PEER_KEY) ?: return null
+        val at = store.get(DECLINED_AT_KEY)?.toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - at > DECLINE_VALIDITY_MS) {
+            store.remove(DECLINED_PEER_KEY)
+            store.remove(DECLINED_AT_KEY)
+            return null
+        }
+        return peer
+    }
+
+    /**
+     * Decline from the shade (CallActionReceiver). After process death this
+     * process owns no SIP dialog, so the decline is recorded durably and the
+     * engine's re-INVITE for the same peer is rejected on re-registration
+     * instead of ringing again.
+     */
+    fun onCallDeclinedFromShade(peer: String?) {
+        onCallDeclined()
+        if (peer != null) persistDeclined(peer)
+    }
+
     private fun onSignInState(state: SignInState) {
         if (state.success) {
             credentialsPendingVerification = false
@@ -172,17 +208,32 @@ class SessionController(
             CallEvent.Registered -> _registrationFailed.value = false
             CallEvent.RegistrationFailed -> _registrationFailed.value = true
             is CallEvent.IncomingCall -> {
+                // A decline recorded from the shade survives process death:
+                // reject the re-INVITE silently instead of ringing again.
+                if (event.remoteUser == declinedPeer()) {
+                    engine.reject()
+                    AppNotifier.cancelIncomingCall(context)
+                    return
+                }
                 awaitingIncomingPeer = event.remoteUser
                 if (!appVisible) showIncomingCall(event.remoteUser, event.withVideo)
             }
             is CallEvent.CallConnected -> {
+                val calledBack = awaitingIncomingPeer
                 awaitingIncomingPeer = null
                 AppNotifier.cancelIncomingCall(context)
+                // A connected call (typically calling the person back) makes the
+                // missed-call entry obsolete.
+                if (calledBack == null || event.remoteUser == lastMissedPeer) {
+                    lastMissedPeer = null
+                    AppNotifier.cancelMissedCallNotification(context)
+                }
                 runCatching { CallForegroundService.start(context, event.remoteUser) }
             }
             is CallEvent.CallEnded, is CallEvent.CallFailed -> {
                 AppNotifier.cancelIncomingCall(context)
                 awaitingIncomingPeer?.let { peer ->
+                    lastMissedPeer = peer
                     AppNotifier.notifyMissedCall(context, peer, displayNameOf(peer))
                 }
                 awaitingIncomingPeer = null
@@ -224,6 +275,12 @@ class SessionController(
         if (active != null) {
             recentMessages.remove(active)
             AppNotifier.cancelConversation(context, active)
+            // Opening the chat the user missed the call from reads as "seen":
+            // leave the stale missed-call entry in the shade (M-2).
+            if (active == lastMissedPeer) {
+                lastMissedPeer = null
+                AppNotifier.cancelMissedCallNotification(context)
+            }
         }
     }
 
@@ -352,6 +409,10 @@ class SessionController(
             ?: username
 
     private companion object {
+        const val DECLINED_PEER_KEY = "declined_call_peer"
+        const val DECLINED_AT_KEY = "declined_call_at"
+        /** A recorded decline stops matching re-INVITEs for ten minutes. */
+        const val DECLINE_VALIDITY_MS = 10 * 60 * 1000L
         const val MAX_NOTIFICATION_LINES = 6
         const val RETRY_BASE_MS = 15_000L
         const val RETRY_MAX_SHIFT = 4

@@ -183,8 +183,8 @@ check('ChatScreen — voice waveform rendered',         chatScreen.includes('pri
 check('ChatScreen — scrub gesture',                   chatScreen.includes('detectTapGestures'));
 check('ChatScreen — speed toggle cycles',             chatScreen.includes('cycleVoicePlaybackSpeed()'));
 check('ChatScreen — mic record button',               chatScreen.includes('private fun MicRecordButton('));
-check('ChatScreen — lock gesture threshold',          chatScreen.includes('LOCK_GESTURE_PX'));
-check('ChatScreen — slide-left cancel threshold',     chatScreen.includes('CANCEL_GESTURE_PX'));
+check('ChatScreen — lock gesture threshold',          chatScreen.includes('LOCK_GESTURE_DP'));
+check('ChatScreen — slide-left cancel threshold',     chatScreen.includes('CANCEL_GESTURE_DP'));
 check('ChatScreen — recording bar with send/cancel',  chatScreen.includes('VoiceRecordingBar('));
 check('ChatScreen — mic permission gate',             chatScreen.includes('RECORD_AUDIO'));
 // Regression guard: the composer swapped the mic button for the recording bar

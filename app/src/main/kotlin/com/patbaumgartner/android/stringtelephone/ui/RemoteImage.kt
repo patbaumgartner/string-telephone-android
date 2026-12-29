@@ -1,6 +1,8 @@
 package com.patbaumgartner.android.stringtelephone.ui
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,40 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+
+/**
+ * One client for every [RemoteImage] fetch. A client per bubble multiplied
+ * connection pools, threads and timeouts by the number of rendered images;
+ * sharing it keeps one pool and lets OkHttp reuse keep-alive connections.
+ */
+private val remoteImageClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+}
+
+/**
+ * Small LRU of decoded bitmaps: scrolling a chat timeline re-composed the
+ * same avatars and image bubbles many times; without a cache each
+ * recomposition refetched and redecoded over the network.
+ */
+private val decodedCache = object : LruCache<String, Bitmap>(24) {}
+
+/**
+ * Bounds the first decode: sampling in powers of two keeps even a 50 MP
+ * original under ~2K on the long edge (~12 MB of heap) instead of decoding
+ * at full size and risking an OOM on low-memory devices.
+ */
+private const val MAX_DECODE_DIM = 2048
+
+private fun sampleSizeFor(width: Int, height: Int): Int {
+    var sample = 1
+    while (max(width, height) / (sample * 2) >= MAX_DECODE_DIM) sample *= 2
+    return sample
+}
 
 /**
  * Loads a (possibly authenticated) remote image into an [Image] composable
@@ -59,20 +95,33 @@ fun RemoteImage(
     var reloadKey by remember(url, token) { mutableIntStateOf(0) }
     LaunchedEffect(url, token, reloadKey) {
         if (url.isBlank()) return@LaunchedEffect
+        // Re-decode from cache if available; network fetch + bounded decode otherwise.
+        decodedCache.get(url)?.let { bitmap = it; loadFailed = false; return@LaunchedEffect }
         loadFailed = false
         bitmap = null
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val client = OkHttpClient()
                 val request = Request.Builder().url(url).apply {
                     token?.let { header("Authorization", "Bearer $it") }
                 }.build()
-                client.newCall(request).execute().use { response ->
+                remoteImageClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@runCatching null
-                    response.body?.bytes()?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                    response.body?.bytes()?.let { bytes ->
+                        // Bounded decode (Phase 21): a two-pass layout prevents
+                        // 50-MP originals from OOMing mid-range Android devices.
+                        // Pass 1 reads just dimensions; pass 2 decodes at bounded sample rate.
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                        val opts = BitmapFactory.Options().apply {
+                            inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight)
+                        }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    }
                 }
             }.getOrNull()
         }
+        result?.let { decodedCache.put(url, it) }
         bitmap = result
         loadFailed = result == null
     }

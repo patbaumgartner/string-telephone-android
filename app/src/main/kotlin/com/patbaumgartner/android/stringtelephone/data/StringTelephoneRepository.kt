@@ -905,25 +905,32 @@ class StringTelephoneRepository(
         scope.launch(sessionJob) {
             val me = _account.value.me?.username ?: ""
             val key = newMessageClientKey()
-            chatCache.append(groupId, ChatMessage(null, key, fromMe = true, sender = me, content, System.currentTimeMillis(), SendState.PENDING, replyToId = replyToId))
-            val client = apiProvider() ?: run { chatCache.markFailed(key); onResult(false); return@launch }
-            // E2EE (ADR-0015 §5): fan the ciphertext out to every member,
-            // including the author's self copy. When any session is missing
-            // the send fails honestly — TEXT requires envelopes server-side.
-            val envelopes = if (e2ee != null) {
-                encryptEnvelopes(client, groupRecipients(groupId), content)
-                    ?: run { chatCache.markFailed(key); onResult(false); return@launch }
-            } else null
-            try {
-                val sent = withContext(Dispatchers.IO) { client.sendGroupMessage(groupId, content, key, replyToId, envelopes) }
-                ensureActive()
-                chatCache.markSent(key, sent.id)
-                onResult(true)
-            } catch (_: ApiException) {
-                ensureActive()
-                chatCache.markFailed(key)
-                onResult(false)
-            }
+            // groupId on the optimistic row lets the bubble show delivery
+            // state and lets a failed send retry through the group path.
+            chatCache.append(groupId, ChatMessage(null, key, fromMe = true, sender = me, content, System.currentTimeMillis(), SendState.PENDING, replyToId = replyToId, groupId = groupId))
+            onResult(deliverGroup(groupId, content, key, replyToId))
+        }
+    }
+
+    /** Delivers an authoritative group TEXT row; shared by send and retry. */
+    private suspend fun deliverGroup(groupId: String, content: String, key: String, replyToId: String? = null): Boolean {
+        val client = apiProvider() ?: run { chatCache.markFailed(key); return false }
+        // E2EE (ADR-0015 §5): fan the ciphertext out to every member,
+        // including the author's self copy. When any session is missing
+        // the send fails honestly — TEXT requires envelopes server-side.
+        val envelopes = if (e2ee != null) {
+            encryptEnvelopes(client, groupRecipients(groupId), content)
+                ?: run { chatCache.markFailed(key); return false }
+        } else null
+        return try {
+            val sent = withContext(Dispatchers.IO) { client.sendGroupMessage(groupId, content, key, replyToId, envelopes) }
+            currentCoroutineContext().ensureActive()
+            chatCache.markSent(key, sent.id)
+            true
+        } catch (_: ApiException) {
+            currentCoroutineContext().ensureActive()
+            chatCache.markFailed(key)
+            false
         }
     }
 
@@ -1280,6 +1287,19 @@ class StringTelephoneRepository(
     fun resend(peer: String, message: ChatMessage) {
         if (!message.fromMe || !chatCache.markRetrying(message.clientKey)) return
         scope.launch(sessionJob) {
+            // Group rows (Phase 19) deliver through the group endpoints and
+            // know their conversation from the optimistic append.
+            val groupId = message.groupId
+            if (groupId != null) {
+                when {
+                    message.type == "VOICE" && message.mediaId != null ->
+                        deliverGroupVoice(groupId, message.mediaId, message.clientKey, message.durationMs ?: 0, message.waveform ?: "", message.replyToId)
+                    message.type == "IMAGE" && message.mediaId != null ->
+                        deliverGroupImage(groupId, message.mediaId, message.clientKey, message.replyToId)
+                    else -> deliverGroup(groupId, message.content, message.clientKey, message.replyToId)
+                }
+                return@launch
+            }
             if (message.type == "VOICE" && message.mediaId != null) {
                 deliverVoice(peer, message.mediaId, message.clientKey, message.durationMs ?: 0, message.waveform ?: "", message.replyToId)
             } else if (message.type == "IMAGE" && message.mediaId != null) {

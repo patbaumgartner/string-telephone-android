@@ -10,6 +10,7 @@ import com.patbaumgartner.android.stringtelephone.e2ee.LibsignalEngine
 import com.patbaumgartner.android.stringtelephone.network.CompanionApiClient
 import com.patbaumgartner.android.stringtelephone.network.RealtimeClient
 import com.patbaumgartner.android.stringtelephone.security.CredentialStore
+import com.patbaumgartner.android.stringtelephone.security.PlainKeyValueStore
 import com.patbaumgartner.android.stringtelephone.security.SecureCredentialStore
 import com.patbaumgartner.android.stringtelephone.security.SecureKeyValueStore
 import com.patbaumgartner.android.stringtelephone.session.SessionController
@@ -26,7 +27,7 @@ class AppContainer(
     val buildInfo: BuildInfo = BuildInfo.current,
 ) {
     val credentialStore: CredentialStore = credentialStoreOverride ?: SecureCredentialStore(context)
-    val chatCache = ChatCache()
+    val chatCache = ChatCache(PlainKeyValueStore(context, "string_telephone_chat_cache"))
 
     private val http = okhttp3.OkHttpClient.Builder()
         .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
@@ -73,6 +74,6 @@ class AppContainer(
 
     /** Process-wide session; outlives the Activity so calls and messages reach a closed app. */
     val session: SessionController by lazy {
-        SessionController(context, credentialStore, repository, callEngine)
+        SessionController(context, credentialStore, repository, callEngine, PlainKeyValueStore(context, "string_telephone_session_state"))
     }
 }
