@@ -289,7 +289,12 @@ internal fun GroupDetailScreen(
     viewModel: AppViewModel,
 ) {
     if (group == null) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                // Same display-cutout contract as the other screens.
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -310,7 +315,9 @@ internal fun GroupDetailScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 0.dp),
+            // Same display-cutout contract as GroupChatScreen (C-2): header
+            // below the status bar, list above the gesture nav bar.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),

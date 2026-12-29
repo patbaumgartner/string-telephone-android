@@ -93,10 +93,14 @@ fun RemoteImage(
     var bitmap by remember(url) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var loadFailed by remember(url, token) { mutableStateOf(false) }
     var reloadKey by remember(url, token) { mutableIntStateOf(0) }
+    // Cache key includes the token: the media endpoint is auth-gated, and a
+    // token change (re-login, revocation) must not serve the previous
+    // session's decoded bytes for the same URL.
+    val cacheKey = remember(url, token) { "$url\u0000${token.orEmpty()}" }
     LaunchedEffect(url, token, reloadKey) {
         if (url.isBlank()) return@LaunchedEffect
         // Re-decode from cache if available; network fetch + bounded decode otherwise.
-        decodedCache.get(url)?.let { bitmap = it; loadFailed = false; return@LaunchedEffect }
+        decodedCache.get(cacheKey)?.let { bitmap = it; loadFailed = false; return@LaunchedEffect }
         loadFailed = false
         bitmap = null
         val result = withContext(Dispatchers.IO) {
@@ -121,7 +125,7 @@ fun RemoteImage(
                 }
             }.getOrNull()
         }
-        result?.let { decodedCache.put(url, it) }
+        result?.let { decodedCache.put(cacheKey, it) }
         bitmap = result
         loadFailed = result == null
     }
