@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -615,8 +616,13 @@ internal fun GroupChatScreen(
                         stringResource(R.string.groups_member_count, group?.members?.size ?: 0)
                     } else {
                         // Composing names replace the member count while visible.
-                        composing.joinToString(", ") { viewModel.memberDisplayName(it, contactsState.contacts) }
-                            .plus(" ${stringResource(R.string.chat_typing)}")
+                        // The plural keeps word order translatable ("X is/are
+                        // typing…" instead of the English "… typing" suffix).
+                        pluralStringResource(
+                            R.plurals.chat_typing_names,
+                            composing.size,
+                            composing.joinToString(", ") { viewModel.memberDisplayName(it, contactsState.contacts) },
+                        )
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (composing.isEmpty()) StringTelephoneTheme.accents.textMuted else StringTelephoneTheme.accents.brand,
@@ -897,7 +903,7 @@ private fun GroupBubbleContent(message: ChatMessage, failed: Boolean, viewModel:
     } else if (!message.deleted && message.type == "VOICE" && message.mediaId != null) {
         VoiceBubbleContent(message, StringTelephoneTheme.chat, previewTimestamp(message.sentAtEpochMs), failed = failed, viewModel)
     } else {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
             if (message.deleted) {
                 Text(
                     stringResource(R.string.preview_deleted),
@@ -974,7 +980,8 @@ internal fun GroupCallRingingBanner(
         ) {
             Icon(
                 if (withVideo) StringTelephoneIcons.Videocam else StringTelephoneIcons.Call,
-                contentDescription = stringResource(R.string.call_group_ring),
+                // Decorative: the title right below announces the same text.
+                contentDescription = null,
             )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {

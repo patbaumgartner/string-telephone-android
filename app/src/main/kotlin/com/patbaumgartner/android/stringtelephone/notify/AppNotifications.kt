@@ -142,7 +142,7 @@ object AppNotifier {
         val canUseFullScreen = canUseFullScreenIntent(context)
         if (canUseFullScreen) builder.setFullScreenIntent(show, true)
         val notification = builder
-            .addAction(0, context.getString(R.string.call_answer), answer)
+            .addAction(R.drawable.ic_call, context.getString(R.string.call_answer), answer)
             .build()
         post(context, null, INCOMING_CALL_NOTIFICATION_ID, notification)
     }
