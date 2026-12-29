@@ -46,6 +46,7 @@
         ring while String Telephone is open.</string>
     <string name="incoming_call_access_allow">Allow</string>
     <string name="not_now">Not now</string>
+    <string name="battery_restricted_notice">Android may pause the app in the background, so messages and calls could arrive late. Allow unrestricted battery use so the app stays reachable while closed.</string>
     <string name="contacts_title">Contacts</string>
     <string name="contacts_empty">Nobody here yet</string>
     <string name="contacts_empty_hint">Ask your operator to provision the people you want to

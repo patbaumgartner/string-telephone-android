@@ -136,6 +136,9 @@ internal fun ContactsScreen(viewModel: AppViewModel, onCall: (String) -> Unit = 
             }
         }
         IncomingCallAccessNotice(viewModel.incomingCallAccess)
+        if (!viewModel.batteryExempt) {
+            BatteryOptimizationNotice()
+        }
         if (contactsState.error != null) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
                 ErrorNotice(stringResource(R.string.contacts_load_failed))
@@ -229,6 +232,19 @@ internal fun ContactsScreen(viewModel: AppViewModel, onCall: (String) -> Unit = 
                     onDismiss = { optionsFor = null },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun BatteryOptimizationNotice() {
+    val context = LocalContext.current
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)) {
+        InfoNotice(stringResource(R.string.battery_restricted_notice))
+        TextButton(onClick = {
+            runCatching { context.startActivity(AppNotifier.batteryExemptionIntent(context)) }
+        }) {
+            Text(stringResource(R.string.incoming_call_access_allow))
         }
     }
 }

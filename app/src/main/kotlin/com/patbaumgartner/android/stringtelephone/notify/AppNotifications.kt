@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -69,6 +70,22 @@ object AppNotifier {
         !canUseFullScreenIntent(context) -> IncomingCallAccess.FULL_SCREEN_OFF
         else -> IncomingCallAccess.READY
     }
+
+    /**
+     * Whether the closed app can still deliver messages and ring incoming
+     * calls: only an explicit battery-optimization exemption protects the
+     * keep-alive connection from Doze throttling (ADR-0006).
+     */
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(PowerManager::class.java) ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    /** The system dialog that grants the exemption (needs REQUEST_IGNORE_BATTERY_OPTIMIZATIONS). */
+    fun batteryExemptionIntent(context: Context): Intent =
+        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            .setData(Uri.fromParts("package", context.packageName, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     /** The system settings page that fixes [access], or null when nothing is missing. */
     fun incomingCallSettingsIntent(context: Context, access: IncomingCallAccess): Intent? = when (access) {
