@@ -67,7 +67,12 @@ class LinphoneCallEngine(
                 }
                 RegistrationState.Failed -> {
                     _events.tryEmit(CallEvent.RegistrationFailed)
-                    _state.value = _state.value.copy(state = CallState.FAILED)
+                    // A REGISTER refresh can fail (network flap) while a call is
+                    // live; the media session is independent of the registration
+                    // and must not be reported dead with it.
+                    if (_state.value.state == CallState.REGISTERING || _state.value.state == CallState.READY) {
+                        _state.value = _state.value.copy(state = CallState.FAILED)
+                    }
                 }
                 else -> Unit
             }
@@ -376,8 +381,14 @@ class LinphoneCallEngine(
         val hadVideo = _state.value.videoOffered || _state.value.videoActive
         core.isVideoCaptureEnabled = enabled
         core.isVideoPreviewEnabled = enabled
+        // Without a live call this only presets the switch: `call()` re-derives
+        // video per invite, and marking video "offered" here would leak a stale
+        // true into incoming-call camera gating (AppRoot keys off videoOffered).
+        if (call == null) {
+            _state.update { it.copy(videoEnabled = enabled) }
+            return
+        }
         _state.update { it.copy(videoEnabled = enabled, videoOffered = it.videoOffered || enabled) }
-        if (call == null) return
         if (call.state != Call.State.StreamsRunning && call.state != Call.State.Connected) return
         if (!hadVideo && !enabled) return
         val params = core.createCallParams(call) ?: return

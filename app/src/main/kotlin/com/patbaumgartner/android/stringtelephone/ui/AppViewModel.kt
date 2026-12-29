@@ -95,6 +95,10 @@ class AppViewModel(
 
     /** Set when the user tapped Answer in the notification; the UI runs the microphone gate. */
     var pendingAnswer by mutableStateOf(false)
+    /** An Answer tap that landed before the engine knew about the ring (M-6). */
+    private var deferredAnswer = false
+    /** A notification tap the fresh process dropped while sign-in restored. */
+    private var deferredLaunchAction: Triple<String, String?, Boolean>? = null
         private set
 
     /**
@@ -315,10 +319,18 @@ class AppViewModel(
             is CallEvent.IncomingCall -> {
                 clearCallFailure()
                 _screen.value = AppScreen.Call(event.remoteUser, incoming = true)
+                // An Answer tapped while the engine booted (M-6): apply it to
+                // this ring instead of leaving the user staring at the banner.
+                if (deferredAnswer) {
+                    deferredAnswer = false
+                    pendingAnswer = true
+                }
             }
             is CallEvent.CallConnected -> joinConnectedGroupCall(event.remoteUser)
             is CallEvent.CallFailed -> {
                 pendingAnswer = false
+                deferredAnswer = false
+                deferredLaunchAction = null
                 val screen = _screen.value
                 if (screen is AppScreen.Call && !screen.incoming) {
                     showCallFailure(event.failure)
@@ -329,9 +341,18 @@ class AppViewModel(
             }
             is CallEvent.CallEnded -> {
                 pendingAnswer = false
+                deferredAnswer = false
+                deferredLaunchAction = null
                 clearCallFailure()
                 leaveActiveGroupCall()
                 if (_screen.value is AppScreen.Call) _screen.value = AppScreen.Contacts
+            }
+            is CallEvent.Registered -> {
+                // The session restore finished (fresh process): replay a
+                // notification tap that arrived before the engine knew anything.
+                val deferred = deferredLaunchAction ?: return
+                deferredLaunchAction = null
+                handleLaunchAction(deferred.first, deferred.second, deferred.third)
             }
             else -> Unit
         }
@@ -361,7 +382,15 @@ class AppViewModel(
 
     /** Applies a notification tap delivered to [MainActivity]. */
     fun handleLaunchAction(action: String?, peer: String?, isGroup: Boolean = false) {
-        if (!repository.signIn.value.success) return
+        if (!repository.signIn.value.success) {
+            // Fresh process (M-6): the session restore has not landed yet, and
+            // dropping the tap would strand an Answer behind the dead process.
+            // Contacts is safe to drop — it is the default screen anyway.
+            if (action != null && action != MainActivity.ACTION_OPEN_CONTACTS) {
+                deferredLaunchAction = Triple(action, peer, isGroup)
+            }
+            return
+        }
         when (action) {
             MainActivity.ACTION_SHOW_CALL, MainActivity.ACTION_ANSWER_CALL -> {
                 // Group calls (Phase 20): the ring carries the group id; the
@@ -377,6 +406,10 @@ class AppViewModel(
                     val ringing = call.state == CallState.RINGING
                     _screen.value = AppScreen.Call(call.remoteUser, incoming = ringing)
                     if (ringing && action == MainActivity.ACTION_ANSWER_CALL) pendingAnswer = true
+                } else if (action == MainActivity.ACTION_ANSWER_CALL) {
+                    // Engine still booting (REGISTER in flight): answer the
+                    // re-INVITE once it lands (see onCallEvent IncomingCall).
+                    deferredAnswer = true
                 }
             }
             MainActivity.ACTION_OPEN_CHAT -> if (!peer.isNullOrBlank()) {

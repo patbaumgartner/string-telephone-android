@@ -44,3 +44,20 @@ class SecureKeyValueStore(context: Context, prefsName: String) : KeyValueStore {
     override fun keys(): Set<String> = prefs.all.keys.toSet()
     override fun clear() = prefs.edit().clear().apply()
 }
+
+/**
+ * Plain (non-encrypted) key-value store for app-local state that is not a
+ * secret — e.g. the "delete for me" hidden-message ids of [ChatCache]. Never
+ * use it for credentials or protocol records: those belong in
+ * [SecureKeyValueStore].
+ */
+class PlainKeyValueStore(context: Context, prefsName: String) : KeyValueStore {
+
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    override fun get(key: String): String? = prefs.getString(key, null)
+    override fun put(key: String, value: String) = prefs.edit().putString(key, value).apply()
+    override fun remove(key: String) = prefs.edit().remove(key).apply()
+    override fun keys(): Set<String> = prefs.all.keys.toSet()
+    override fun clear() = prefs.edit().clear().apply()
+}

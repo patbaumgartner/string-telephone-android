@@ -63,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +100,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.patbaumgartner.android.stringtelephone.R
 import com.patbaumgartner.android.stringtelephone.chat.ChatMessage
 import com.patbaumgartner.android.stringtelephone.chat.SendState
@@ -145,6 +147,8 @@ internal fun ChatScreen(
     var emojiPickerVisible by remember { mutableStateOf(false) }
     var replySheetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var pendingReactionMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    // A denied mic request from the voice composer explains itself here (M-4).
+    var micPermissionDenied by remember { mutableStateOf(false) }
 
     // Voice playback belongs to this screen: leaving the chat stops the audio
     // instead of letting it play on behind another screen.
@@ -157,8 +161,20 @@ internal fun ChatScreen(
         }
     }
 
+    // Follow the newest message like a messenger should: snap to the bottom
+    // only when the user already is at the bottom or the newest row is their
+    // own send. Scrolling up to read history must never be hijacked by an
+    // incoming message or a reaction landing on an old bubble.
+    val followNewest = remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.canScrollForward }.collect { canScrollForward -> followNewest.value = !canScrollForward }
+    }
     LaunchedEffect(rows.size) {
-        if (rows.isNotEmpty()) listState.animateScrollToItem(rows.size - 1)
+        if (rows.isEmpty()) return@LaunchedEffect
+        val lastIsMine = (rows.last() as? ChatRow.Bubble)?.message?.fromMe == true
+        if (!followNewest.value && !lastIsMine) return@LaunchedEffect
+        val distance = rows.size - (listState.firstVisibleItemIndex + listState.layoutInfo.visibleItemsInfo.size)
+        if (distance > 15) listState.scrollToItem(rows.size - 1) else listState.animateScrollToItem(rows.size - 1)
     }
 
     // Read receipts are marked only here: the chat screen is open and the
@@ -322,8 +338,35 @@ internal fun ChatScreen(
                 onStartRecording = { viewModel.startVoiceRecording(peer) },
                 onFinishRecording = { viewModel.finishVoiceRecording(peer) },
                 onCancelRecording = { viewModel.cancelVoiceRecording() },
+                onMicPermissionDenied = { micPermissionDenied = true },
             )
         }
+    }
+    if (micPermissionDenied) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        AlertDialog(
+            onDismissRequest = { micPermissionDenied = false },
+            title = { Text(stringResource(R.string.microphone_permission_title)) },
+            text = { Text(stringResource(R.string.microphone_permission_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    micPermissionDenied = false
+                    context.startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            "package:${context.packageName}".toUri(),
+                        ),
+                    )
+                }) {
+                    Text(stringResource(R.string.open_app_settings))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { micPermissionDenied = false }) {
+                    Text(stringResource(R.string.not_now))
+                }
+            },
+        )
     }
     // Show the reaction picker when the long-press sheet chose "React".
     pendingReactionMessage?.let { msg ->
@@ -750,7 +793,18 @@ internal fun ChatBubble(
         val bubbleModifier = Modifier
             .widthIn(max = maxWidth)
             .then(pressModifier)
-            .semantics(mergeDescendants = true) { contentDescription = description }
+            .let { base ->
+                // Voice and image bubbles carry interactive or descriptive
+                // children (play/pause, scrubber, speed, attachment label);
+                // an overriding root contentDescription would swallow them
+                // from TalkBack (M-10). Plain text bubbles merge into one
+                // announcement instead of reading fragment by fragment.
+                if (message.type == "TEXT" || message.deleted) {
+                    base.semantics(mergeDescendants = true) { contentDescription = description }
+                } else {
+                    base
+                }
+            }
         val bubbleContent: @Composable () -> Unit = {
             if (message.deleted) {
                 // Tombstone (ADR-0011, Phase 10): the content is gone at the
@@ -1094,7 +1148,8 @@ internal fun VoiceBubbleContent(
                         else -> viewModel?.playVoiceMessage(message)
                     }
                 },
-                modifier = Modifier.size(34.dp),
+                // Default 48dp touch target (M-11): the 34dp override sat under
+                // the accessible minimum for the most-used control on the bubble.
             ) {
                 Icon(
                     if (playing) StringTelephoneIcons.Pause else StringTelephoneIcons.Play,
@@ -1233,6 +1288,7 @@ internal fun Composer(
     onStartRecording: () -> Boolean,
     onFinishRecording: () -> Unit,
     onCancelRecording: () -> Unit,
+    onMicPermissionDenied: () -> Unit = {},
 ) {
     // Collected here rather than in ChatScreen: the recorder emits a new sample
     // every 50 ms and only the composer draws them.
@@ -1290,10 +1346,13 @@ internal fun Composer(
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = StringTelephoneTheme.chat.onBubble),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             maxLines = 6,
+                            // No contentDescription here: overriding an editable
+                            // field's semantics hides its EditableText from
+                            // TalkBack and blocks text entry. The placeholder
+                            // Text below already announces the hint.
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(top = 13.dp, bottom = 13.dp, end = 16.dp)
-                                .semantics { contentDescription = hint },
+                                .padding(top = 13.dp, bottom = 13.dp, end = 16.dp),
                             decorationBox = { field ->
                                 Box {
                                     if (value.isEmpty()) {
@@ -1340,6 +1399,7 @@ internal fun Composer(
                 onStart = onStartRecording,
                 onFinish = onFinishRecording,
                 onCancel = onCancelRecording,
+                onMicDenied = onMicPermissionDenied,
             )
         }
     }
@@ -1362,12 +1422,14 @@ private fun MicRecordButton(
     onStart: () -> Boolean,
     onFinish: () -> Unit,
     onCancel: () -> Unit,
+    /** A denied mic request must explain itself, not swallow the press (M-4). */
+    onMicDenied: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (!granted) onCancel()
+        if (!granted) onMicDenied()
     }
     // The gesture outlives recomposition, so it must not capture a stale take
     // state or stale callbacks.
@@ -1409,6 +1471,11 @@ private fun MicRecordButton(
                     }
                     var travelUp = 0f
                     var travelLeft = 0f
+                    // Thresholds are density-independent: raw px would demand
+                    // a different physical finger distance on a 3x vs a 1.5x
+                    // panel, so the gesture is converted to px here.
+                    val lockPx = LOCK_GESTURE_DP.toPx()
+                    val cancelPx = CANCEL_GESTURE_DP.toPx()
                     var tookLock = false
                     var cancelled = false
                     while (true) {
@@ -1417,13 +1484,13 @@ private fun MicRecordButton(
                         if (change.changedToUp()) break
                         travelUp += change.previousPosition.y - change.position.y
                         travelLeft += change.previousPosition.x - change.position.x
-                        if (!tookLock && travelUp > LOCK_GESTURE_PX) {
+                        if (!tookLock && travelUp > lockPx) {
                             tookLock = true
                             setLocked(true)
                         }
                         // Slide left to throw the draft away; a locked recording
                         // is hands-free, so the bar's cancel button owns it.
-                        if (!tookLock && travelLeft > CANCEL_GESTURE_PX) {
+                        if (!tookLock && travelLeft > cancelPx) {
                             cancelled = true
                             change.consume()
                             break
@@ -1525,11 +1592,11 @@ private fun VoiceRecordingBar(
     }
 }
 
-/** Slide-up distance (in px) that locks hands-free recording. */
-private const val LOCK_GESTURE_PX = 140f
+/** Slide-up distance that locks hands-free recording (density-independent). */
+private val LOCK_GESTURE_DP = 47.dp
 
-/** Slide-left distance (in px) that discards the recording instead of sending. */
-private const val CANCEL_GESTURE_PX = 90f
+/** Slide-left distance that discards the recording instead of sending. */
+private val CANCEL_GESTURE_DP = 30.dp
 
 /** Curated quick-pick emoji set; the system IME emoji panel also works. */
 private val QUICK_EMOJIS = listOf(

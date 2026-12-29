@@ -2,6 +2,7 @@ package com.patbaumgartner.android.stringtelephone.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,7 +39,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.patbaumgartner.android.stringtelephone.R
 import com.patbaumgartner.android.stringtelephone.core.ContactDto
 import com.patbaumgartner.android.stringtelephone.core.GroupDto
@@ -57,6 +63,7 @@ import com.patbaumgartner.android.stringtelephone.core.GroupMemberDto
 import com.patbaumgartner.android.stringtelephone.ui.theme.StringTelephoneTheme
 import java.time.ZoneId
 import com.patbaumgartner.android.stringtelephone.chat.ChatMessage
+import com.patbaumgartner.android.stringtelephone.chat.SendState
 import androidx.compose.foundation.lazy.rememberLazyListState
 
 /**
@@ -530,13 +537,36 @@ internal fun GroupChatScreen(
     val listState = rememberLazyListState()
     var replySheetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var pendingReactionMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    // A denied mic request from the voice composer explains itself here (M-4).
+    var micPermissionDenied by remember { mutableStateOf(false) }
     // Image attach (Phase 21): same picker as the pairwise composer.
     val picker = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { viewModel.attachGroupImage(groupId, it) }
     }
 
+    // Voice playback belongs to this screen: leaving the group chat stops the
+    // audio instead of letting it play on behind another screen, and a locked
+    // take must not keep the microphone recording with no UI left to send or
+    // discard it (same contract as the pairwise chat screen).
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.stopVoicePlayback()
+            viewModel.cancelVoiceRecording()
+        }
+    }
+
+    // Follow the newest message like the pairwise chat (see ChatScreen):
+    // snap only when already at the bottom or when the newest row is mine.
+    val followNewest = remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.canScrollForward }.collect { canScrollForward -> followNewest.value = !canScrollForward }
+    }
     LaunchedEffect(rows.size) {
-        if (rows.isNotEmpty()) listState.animateScrollToItem(rows.size - 1)
+        if (rows.isEmpty()) return@LaunchedEffect
+        val lastIsMine = (rows.last() as? ChatRow.Bubble)?.message?.fromMe == true
+        if (!followNewest.value && !lastIsMine) return@LaunchedEffect
+        val distance = rows.size - (listState.firstVisibleItemIndex + listState.layoutInfo.visibleItemsInfo.size)
+        if (distance > 15) listState.scrollToItem(rows.size - 1) else listState.animateScrollToItem(rows.size - 1)
     }
 
     // Group read receipts are marked only here (ADR-0010 through ADR-0012):
@@ -550,7 +580,8 @@ internal fun GroupChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
@@ -626,7 +657,8 @@ internal fun GroupChatScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .chatWallpaper(StringTelephoneTheme.chat.wallpaper, StringTelephoneTheme.chat.meta),
+                .chatWallpaper(StringTelephoneTheme.chat.wallpaper, StringTelephoneTheme.chat.meta)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
         ) {
             val bubbleMaxWidth = maxWidth * BUBBLE_WIDTH_FRACTION
             LazyColumn(
@@ -643,6 +675,8 @@ internal fun GroupChatScreen(
                             maxWidth = bubbleMaxWidth,
                             senderName = viewModel.memberDisplayName(row.message.senderId(meUsername), contactsState.contacts),
                             showSender = !row.message.fromMe,
+                            onLongPress = { replySheetMessage = row.message },
+                            onRetry = { viewModel.retrySend(groupId, row.message) },
                             viewModel = viewModel,
                         )
                     }
@@ -671,6 +705,7 @@ internal fun GroupChatScreen(
             onStartRecording = { viewModel.startGroupVoiceRecording(groupId) },
             onFinishRecording = { viewModel.finishGroupVoiceRecording(groupId) },
             onCancelRecording = { viewModel.cancelVoiceRecording() },
+            onMicPermissionDenied = { micPermissionDenied = true },
         )
     }
     pendingReactionMessage?.let { msg ->
@@ -701,6 +736,32 @@ internal fun GroupChatScreen(
                 replySheetMessage = null
             },
             onDismiss = { replySheetMessage = null },
+        )
+    }
+    if (micPermissionDenied) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        AlertDialog(
+            onDismissRequest = { micPermissionDenied = false },
+            title = { Text(stringResource(R.string.microphone_permission_title)) },
+            text = { Text(stringResource(R.string.microphone_permission_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    micPermissionDenied = false
+                    context.startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            "package:${context.packageName}".toUri(),
+                        ),
+                    )
+                }) {
+                    Text(stringResource(R.string.open_app_settings))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { micPermissionDenied = false }) {
+                    Text(stringResource(R.string.not_now))
+                }
+            },
         )
     }
 }
@@ -753,8 +814,27 @@ private fun GroupBubble(
     maxWidth: Dp,
     senderName: String,
     showSender: Boolean,
+    onLongPress: () -> Unit,
+    onRetry: () -> Unit,
     viewModel: AppViewModel,
 ) {
+    // Long-press opens the same reply/react/delete sheet as the pairwise chat
+    // (ADR-0011); a deleted bubble has nothing left to act on, and reactions
+    // need a server id (ADR-0011). A failed send keeps tap-to-retry instead.
+    val failed = message.state == SendState.FAILED
+    val canReact = message.serverId != null
+    val canDelete = !message.deleted
+    val pressModifier = if (!failed && (canReact || canDelete)) {
+        Modifier.combinedClickable(
+            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+            indication = null,
+            onClick = {},
+            onLongClick = onLongPress,
+            onLongClickLabel = stringResource(R.string.chat_reply),
+        )
+    } else {
+        Modifier
+    }
     Column(
         horizontalAlignment = if (message.fromMe) Alignment.End else Alignment.Start,
         modifier = Modifier.fillMaxWidth().padding(top = if (startsGroup) 6.dp else 2.dp),
@@ -769,58 +849,94 @@ private fun GroupBubble(
                 modifier = Modifier.padding(start = 10.dp, bottom = 2.dp),
             )
         }
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = if (message.fromMe) StringTelephoneTheme.chat.outgoing else StringTelephoneTheme.chat.incoming,
-            contentColor = StringTelephoneTheme.chat.onBubble,
-            shadowElevation = 1.dp,
-            modifier = Modifier.widthIn(max = maxWidth),
-        ) {
-            if (!message.deleted && message.type == "IMAGE" && message.mediaId != null) {
-                ImageBubbleContent(message, StringTelephoneTheme.chat, previewTimestamp(message.sentAtEpochMs), failed = false, status = "", viewModel)
-            } else if (!message.deleted && message.type == "VOICE" && message.mediaId != null) {
-                VoiceBubbleContent(message, StringTelephoneTheme.chat, previewTimestamp(message.sentAtEpochMs), failed = false, viewModel)
+        val color = if (message.fromMe) StringTelephoneTheme.chat.outgoing else StringTelephoneTheme.chat.incoming
+        if (failed) {
+            // Tap to retry, same contract as the pairwise chat: a failed send
+            // is an action, not just a status.
+            Surface(
+                onClick = onRetry,
+                shape = RoundedCornerShape(14.dp),
+                color = color,
+                contentColor = StringTelephoneTheme.chat.onBubble,
+                shadowElevation = 1.dp,
+                modifier = Modifier.widthIn(max = maxWidth),
+            ) {
+                GroupBubbleContent(message, failed, viewModel)
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = color,
+                contentColor = StringTelephoneTheme.chat.onBubble,
+                shadowElevation = 1.dp,
+                modifier = Modifier
+                    .widthIn(max = maxWidth)
+                    .then(pressModifier),
+            ) {
+                GroupBubbleContent(message, failed, viewModel)
+            }
+        }
+    }
+}
+
+/**
+ * Bubble body shared by the normal and the failed/retry Surface variant
+ * (mirrors the pairwise bubble's MessageWithMeta structure).
+ */
+@Composable
+private fun GroupBubbleContent(message: ChatMessage, failed: Boolean, viewModel: AppViewModel?) {
+    if (!message.deleted && message.type == "IMAGE" && message.mediaId != null) {
+        ImageBubbleContent(message, StringTelephoneTheme.chat, previewTimestamp(message.sentAtEpochMs), failed = failed, status = "", viewModel)
+    } else if (!message.deleted && message.type == "VOICE" && message.mediaId != null) {
+        VoiceBubbleContent(message, StringTelephoneTheme.chat, previewTimestamp(message.sentAtEpochMs), failed = failed, viewModel)
+    } else {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (message.deleted) {
+                Text(
+                    stringResource(R.string.preview_deleted),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                    color = StringTelephoneTheme.chat.meta,
+                )
             } else {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                if (message.deleted) {
-                    Text(
-                        stringResource(R.string.preview_deleted),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                        color = StringTelephoneTheme.chat.meta,
-                    )
-                } else {
-                    Text(message.content, style = MaterialTheme.typography.bodyMedium)
-                }
-                Spacer(Modifier.size(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        previewTimestamp(message.sentAtEpochMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StringTelephoneTheme.chat.meta,
-                    )
-                    if (message.fromMe) {
-                        Spacer(Modifier.size(4.dp))
-                        val readLabel = if ((message.readCount ?: 0) > 0) {
-                            stringResource(R.string.chat_read_count, message.readCount ?: 0)
-                        } else {
-                            stringResource(R.string.chat_sent)
+                Text(message.content, style = MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.size(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    previewTimestamp(message.sentAtEpochMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StringTelephoneTheme.chat.meta,
+                )
+                if (message.fromMe) {
+                    Spacer(Modifier.size(4.dp))
+                    if (failed) {
+                        Icon(
+                            StringTelephoneIcons.ErrorOutline,
+                            contentDescription = stringResource(R.string.chat_failed_to_send),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    } else {
+                        val statusLabel = when {
+                            message.state == SendState.PENDING -> stringResource(R.string.chat_sending)
+                            (message.readCount ?: 0) > 0 -> stringResource(R.string.chat_read_count, message.readCount ?: 0)
+                            else -> stringResource(R.string.chat_sent)
                         }
                         Text(
-                            readLabel,
+                            statusLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = StringTelephoneTheme.chat.meta,
                         )
                     }
                 }
-                if (message.reactions.isNotEmpty()) {
-                    Spacer(Modifier.size(2.dp))
-                    Text(
-                        message.reactions.values.distinct().joinToString(" "),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
             }
+            if (message.reactions.isNotEmpty()) {
+                Spacer(Modifier.size(2.dp))
+                Text(
+                    message.reactions.values.distinct().joinToString(" "),
+                    style = MaterialTheme.typography.labelSmall,
+                )
             }
         }
     }

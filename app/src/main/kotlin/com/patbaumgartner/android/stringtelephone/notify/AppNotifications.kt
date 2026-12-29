@@ -160,7 +160,11 @@ object AppNotifier {
         val decline = PendingIntent.getBroadcast(
             context,
             REQUEST_DECLINE,
-            Intent(context, CallActionReceiver::class.java).setAction(CallActionReceiver.ACTION_DECLINE),
+            Intent(context, CallActionReceiver::class.java)
+                .setAction(CallActionReceiver.ACTION_DECLINE)
+                // The peer rides along so a Decline tapped after process death
+                // can still be recorded against the right caller (M-3).
+                .putExtra(CallActionReceiver.EXTRA_PEER, peer),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = NotificationCompat.Builder(context, INCOMING_CALL_CHANNEL_ID)

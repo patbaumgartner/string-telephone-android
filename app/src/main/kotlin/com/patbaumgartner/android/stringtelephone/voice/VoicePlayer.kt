@@ -1,8 +1,14 @@
 package com.patbaumgartner.android.stringtelephone.voice
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -103,6 +109,56 @@ class MediaPlayerVoicePlayer(
     /** Media id of the loaded track; null when nothing is loaded. */
     private var loadedMediaId: String? = null
 
+    // Audio focus (Phase 11 contract, WhatsApp behaviour): voice notes pause
+    // when navigation speaks or music resumes, stop on permanent loss, and
+    // pause when headphones are unplugged so audio never blasts the speaker.
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
+        .setOnAudioFocusChangeListener { change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> stop()
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+                -> pause()
+            }
+        }
+        .build()
+
+    private val noisyReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) pause()
+        }
+    }
+    private var listeningForNoisy = false
+
+    private fun acquireFocus(): Boolean =
+        audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+
+    private fun releaseFocus() = audioManager.abandonAudioFocusRequest(focusRequest)
+
+    private fun startNoisyWatch() {
+        if (listeningForNoisy) return
+        ContextCompat.registerReceiver(
+            context,
+            noisyReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        listeningForNoisy = true
+    }
+
+    private fun stopNoisyWatch() {
+        if (!listeningForNoisy) return
+        runCatching { context.unregisterReceiver(noisyReceiver) }
+        listeningForNoisy = false
+    }
+
     override fun play(mediaId: String, mediaUrl: String, token: String?): Boolean {
         stopQuietly()
         return try {
@@ -110,8 +166,15 @@ class MediaPlayerVoicePlayer(
                 setDataSource(context, mediaUrl.toUri(), mapOf("Authorization" to "Bearer ${token.orEmpty()}"))
                 prepareAsync()
                 setOnPreparedListener { mp ->
+                    // Another app holding focus is an honest failure, not a
+                    // reason to play over it.
+                    if (!acquireFocus()) {
+                        stopQuietly()
+                        return@setOnPreparedListener
+                    }
                     setSpeed(mp, _currentSpeed.value.value)
                     loadedMediaId = mediaId
+                    startNoisyWatch()
                     mp.start()
                     startPoller(mp, mediaId)
                     _state.value = VoicePlayerState.Playing(mediaId, mp.duration, 0)
@@ -141,6 +204,8 @@ class MediaPlayerVoicePlayer(
         val mediaId = loadedMediaId ?: return
         pollerJob?.cancel()
         pollerJob = null
+        stopNoisyWatch()
+        releaseFocus()
         runCatching { mp.pause() }
         _state.value = VoicePlayerState.Paused(mediaId, mp.duration, mp.currentPosition)
     }
@@ -148,6 +213,11 @@ class MediaPlayerVoicePlayer(
     override fun resume() {
         val mp = player ?: return
         val mediaId = loadedMediaId ?: return
+        if (!acquireFocus()) {
+            stopQuietly()
+            return
+        }
+        startNoisyWatch()
         runCatching { mp.start() }
         startPoller(mp, mediaId)
         _state.value = VoicePlayerState.Playing(mediaId, mp.duration, mp.currentPosition)
@@ -196,6 +266,8 @@ class MediaPlayerVoicePlayer(
     private fun stopQuietly() {
         pollerJob?.cancel()
         pollerJob = null
+        stopNoisyWatch()
+        releaseFocus()
         runCatching { player?.stop() }
         runCatching { player?.release() }
         player = null
