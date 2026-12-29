@@ -1338,7 +1338,11 @@ internal fun Composer(
                             )
                         }
                         IconButton(onClick = onAttach) {
-                            Text("📎", style = MaterialTheme.typography.titleMedium)
+                            Icon(
+                                StringTelephoneIcons.Image,
+                                contentDescription = stringResource(R.string.chat_attach_image),
+                                tint = StringTelephoneTheme.chat.meta,
+                            )
                         }
                         BasicTextField(
                             value = value,
@@ -1752,7 +1756,7 @@ private fun EditMessageBanner(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+        IconButton(onClick = onDismiss) {
             Icon(
                 StringTelephoneIcons.Close,
                 contentDescription = stringResource(R.string.cd_cancel_edit),
@@ -1806,12 +1810,11 @@ private fun QuotedMessageBanner(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+        IconButton(onClick = onDismiss) {
             Icon(
                 StringTelephoneIcons.Close,
                 contentDescription = stringResource(R.string.cd_close),
                 tint = StringTelephoneTheme.chat.meta,
-                modifier = Modifier.size(16.dp),
             )
         }
     }

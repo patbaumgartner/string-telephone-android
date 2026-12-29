@@ -188,6 +188,10 @@
         <item quantity="one">%1$d result</item>
         <item quantity="other">%1$d results</item>
     </plurals>
+    <plurals name="chat_typing_names">
+        <item quantity="one">%1$s is typing…</item>
+        <item quantity="other">%1$s are typing…</item>
+    </plurals>
     <plurals name="cd_unread_messages">
         <item quantity="one">%1$d unread message</item>
         <item quantity="other">%1$d unread messages</item>
