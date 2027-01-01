@@ -93,7 +93,13 @@ private class AdminClient(private val base: String, private val username: String
         val form = mapOf("username" to username, "password" to password, "_csrf" to csrf)
             .entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, Charsets.UTF_8)}" }
         val login = send("/admin/login", form, "application/x-www-form-urlencoded")
-        require(login.statusCode() == 302 && !login.headers().firstValue("Location").orElse("").contains("error")) {
+        // Spring Security redirects a successful form login with 302; Spring Boot 4 /
+        // Spring Security 7 answer 303 See Other. Both are success here; only a Location
+        // carrying "error" (the failureUrl) means rejection.
+        require(login.statusCode() == 302 || login.statusCode() == 303) {
+            "Admin sign-in failed with status ${login.statusCode()}. Check ADMIN_USERNAME and ADMIN_PASSWORD."
+        }
+        require(!login.headers().firstValue("Location").orElse("").contains("error")) {
             "Admin sign-in failed. Check ADMIN_USERNAME and ADMIN_PASSWORD."
         }
         // Capture session cookie from login response

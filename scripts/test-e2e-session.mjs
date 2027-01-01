@@ -19,7 +19,10 @@
  *
  * Usage: node scripts/test-e2e-session.mjs <base-url> <state-file>
  * The state file comes from `scripts/test-managed-admin.mjs setup` and holds
- * the provisioned users' API tokens (alice, bob).
+ * the provisioned users' API tokens (alice, bob). Set ADMIN_BASE when the
+ * administration routes are served from a different base than the public API
+ * (e.g. a private operator hostname); it defaults to <base-url> for
+ * single-host development stacks.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -312,14 +315,20 @@ let replyId;
   assert.equal(gTyping.payload.peer, 'alice');
   ok('group typing frame (object payload) fans out to members except the composer');
 
-  // Outsider checks: provision carol through the admin API.
+  // Outsider checks: provision carol through the admin API. The admin routes
+  // live behind the private operator router, not the public API host, so a
+  // deployment may serve them from a different base (ADMIN_BASE).
   const { AdminTestClient } = await import('./lib/admin-test-client.mjs');
-  const admin = new AdminTestClient(base);
+  const admin = new AdminTestClient(process.env.ADMIN_BASE || base);
   await admin.login();
-  const carol = (await admin.request('create-user', { username: `carol-${Date.now().toString(36)}`, displayName: 'carol', sipPassword: 'prototest-robin-maple-meadow-lantern-pebble-willow-scarlet-1234' })).apiToken;
+  const carolUsername = `carol-${Date.now().toString(36)}`;
+  const carol = (await admin.request('create-user', { username: carolUsername, displayName: 'carol', sipPassword: 'prototest-robin-maple-meadow-lantern-pebble-willow-scarlet-1234' })).apiToken;
   assert.equal((await api(carol, `/v1/groups/${groupId}`)).status, 404);
   assert.equal((await api(carol, `/v1/groups/${groupId}/messages`, { method: 'POST', body: JSON.stringify({ content: 'intruder', clientKey: key('c1') }) })).status, 404);
   assert.equal((await fetch(`${base}/v1/media/${gImg.body.id}`, { headers: { Authorization: `Bearer ${carol}` } })).status, 403);
+  // The outsider is throwaway: revoke it as soon as the checks pass so repeated
+  // runs do not accumulate disabled accounts on the server.
+  await admin.request('revoke-user', { username: carolUsername });
   ok('non-member gets 404 on group paths and 403 on group media fetch');
 
   // Group call lifecycle over the API.

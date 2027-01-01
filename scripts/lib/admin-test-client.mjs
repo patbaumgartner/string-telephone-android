@@ -12,17 +12,31 @@ export class AdminTestClient {
     return response;
   }
   async login() {
-    const page = await (await this.send("/admin/login")).text();
-    this.csrf = page.match(/name="_csrf"[^>]*value="([^"]+)"/)[1];
+    const pageResponse = await this.send("/admin/login");
+    const page = await pageResponse.text();
+    const csrfMatch = page.match(/name="_csrf"[^>]*value="([^"]+)"/);
+    if (!csrfMatch) {
+      throw new Error(
+        `${this.base}/admin/login returned status ${pageResponse.status} without a CSRF token. ` +
+          "Check ADMIN_BASE: it must be the scheme://host[:port] origin of the operator router, " +
+          "without an /admin path suffix.",
+      );
+    }
+    this.csrf = csrfMatch[1];
     const response = await this.send("/admin/login", {
       method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD, _csrf: this.csrf }),
     });
-    assert.equal(response.status, 302);
-    assert.ok(!response.headers.get("location").includes("error"));
+    // Spring Security redirects a successful form login with 302; Spring Boot 4 /
+    // Spring Security 7 answer 303 See Other. Both are success here; only a
+    // Location carrying "error" (the failureUrl) means rejection.
+    assert.ok(response.status === 302 || response.status === 303, `Unexpected login status ${response.status}`);
+    assert.ok(!(response.headers.get("location") ?? "").includes("error"), "Admin sign-in was rejected");
     const home = await this.send("/admin/");
     assert.equal(home.status, 200);
-    this.csrf = (await home.text()).match(/name="_csrf"[^>]*value="([^"]+)"/)[1];
+    const homeCsrf = (await home.text()).match(/name="_csrf"[^>]*value="([^"]+)"/);
+    assert.ok(homeCsrf, "Administration page did not return a CSRF token after sign-in");
+    this.csrf = homeCsrf[1];
   }
   async request(action, body) {
     const response = await this.send(`/v1/admin/${action}`, body === undefined ? {} : {
