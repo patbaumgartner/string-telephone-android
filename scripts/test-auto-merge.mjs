@@ -24,7 +24,7 @@ function step(name) {
 }
 
 const fetchStep = step('Fetch Dependabot metadata');
-const preflightStep = step('Verify aggregate CI check is required on main');
+const preflightStep = step('Verify main requires the aggregate CI check');
 const mergeStep = step('Enable auto-merge for patch and minor updates');
 const mergeRun = mergeStep.split('        run: |\n')[1]
   ?.split('        env:')[0]

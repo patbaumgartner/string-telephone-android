@@ -30,48 +30,50 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      # Fail closed unless the active rules for main require the aggregate CI
-      # check. The only preflight API request reads paginated rules metadata.
-      - name: Verify aggregate CI check is required on main
+      # A queued merge is safe only when hosted settings hold it for the aggregate
+      # CI check. Branch-rules metadata is readable with GITHUB_TOKEN; classic
+      # protection and detailed ruleset APIs require unavailable Administration access.
+      - name: Verify main requires the aggregate CI check
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-patch'
+          || steps.metadata.outputs.update-type == 'version-update:semver-minor'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REQUIRED_CHECK: Test, lint, and package
+          REQUIRED_CONTEXT: Test, lint, and package
         run: |
           set -euo pipefail
-          work="$RUNNER_TEMP/branch-protection"
-          mkdir -p "$work"
 
-          if ! gh api --paginate --slurp \
-            "repos/$GITHUB_REPOSITORY/rules/branches/main?per_page=100" \
-            > "$work/main-rule-pages.json"; then
-            echo "::error::Could not read active main rules metadata; grant read access. " \
-              "Auto-merge was not enabled."
+          if ! branch_rule_pages="$(gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/rules/branches/main?per_page=100")"; then
+            echo "::error::Could not read main branch-rules metadata; refusing to enable auto-merge."
             exit 1
           fi
-          jq 'add // []' "$work/main-rule-pages.json" > "$work/main-rules.json"
 
-          if ! jq -e --arg check "$REQUIRED_CHECK" '
-            any(.[]?;
-              .type == "required_status_checks" and
-              any(.parameters.required_status_checks[]?; .context == $check)
-            )
-          ' "$work/main-rules.json" > /dev/null; then
-            echo "::error::Require '$REQUIRED_CHECK' in an active ruleset applying to main. " \
-              "Auto-merge was not enabled."
-            exit 1
+          if jq -e --arg required "$REQUIRED_CONTEXT" '
+            any(.[][];
+              .type == "required_status_checks"
+              and any(.parameters.required_status_checks[]?; .context == $required))
+          ' <<<"$branch_rule_pages" >/dev/null; then
+            echo "Active main branch rules require '$REQUIRED_CONTEXT'."
+            exit 0
           fi
-          echo "Verified that main requires: $REQUIRED_CHECK"
 
-      # Only queues the merge. The ruleset holds it until required checks pass.
-      # AUTO_MERGE_TOKEN needs Workflows write for PRs touching workflow files.
+          echo "::error::Auto-merge blocked: active main branch rules do not require" \
+            "'$REQUIRED_CONTEXT'. The repository owner must configure an active main ruleset" \
+            "with that required context; classic branch protection alone is not visible here."
+          exit 1
+
+      # Only queues the merge after the fail-closed preflight above has proved that
+      # hosted enforcement will hold it until the required checks pass.
       - name: Enable auto-merge for patch and minor updates
         if: >-
           steps.metadata.outputs.update-type == 'version-update:semver-patch'
           || steps.metadata.outputs.update-type == 'version-update:semver-minor'
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::error::Set AUTO_MERGE_TOKEN to a fine-grained token with Contents, " \
-              "Pull requests, and Workflows write access. Auto-merge was not enabled."
+            echo "::error::AUTO_MERGE_TOKEN is empty or not configured." \
+              "Add a fine-grained token with Contents, Pull requests, and Workflows write access;" \
+              "auto-merge remains disabled."
             exit 1
           fi
           gh pr merge --auto --rebase "$PR_URL"

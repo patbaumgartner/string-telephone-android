@@ -176,12 +176,38 @@ jobs:
           chmod 600 "$RUNNER_TEMP/string-telephone-release.keystore"
           echo "SR_KEYSTORE_FILE=$RUNNER_TEMP/string-telephone-release.keystore" >> "$GITHUB_ENV"
 
-      - name: Derive version from tag
+      - name: Derive and validate version from tag
         id: version
         run: |
           name="${GITHUB_REF_NAME#v}"
+          # Validate tag format: vX.Y.Z where X>=0, Y<=99, Z<=99, result < 2000000000
+          if [[ ! "$name" =~ ^[0-9]+$ ]]; then
+            echo "::error::Tag suffix '$name' is not numeric"
+            exit 1
+          fi
           IFS='.' read -r major minor patch <<< "$name"
+          if [[ -z "$major" || -z "$minor" || -z "$patch" ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' does not have exactly 3 dot-separated components"
+            exit 1
+          fi
+          # Reject leading zeros (e.g., v01.2.3)
+          for component in "$major" "$minor" "$patch"; do
+            if [[ "$component" =~ ^0[0-9]+$ ]]; then
+              echo "::error::Component '$component' has leading zero"
+              exit 1
+            fi
+          done
+          # Reject minor/patch > 99
+          if [[ "$minor" -gt 99 || "$patch" -gt 99 ]]; then
+            echo "::error::Minor or patch component exceeds 99 (max supported is v99.99.99)"
+            exit 1
+          fi
           code=$((major * 10000 + minor * 100 + patch))
+          # Reject versionCode >= 2000000000 (snapshot base)
+          if [[ "$code" -ge 2000000000 ]]; then
+            echo "::error::Version code $code >= 2000000000 (snapshot base); use a tag with lower version"
+            exit 1
+          fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Building version $name (versionCode $code) from tag $GITHUB_REF_NAME"
